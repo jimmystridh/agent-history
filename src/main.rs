@@ -195,6 +195,9 @@ struct App {
     settings_claude_command: String,
     settings_quit_after_launch: bool,
     settings_selected_field: usize, // 0 = claude_command, 1 = quit_after_launch
+    // picker modal (sort key / harness filter)
+    picker_kind: Option<PickerKind>,
+    picker_selected: usize,
     // resume session
     resume_session_request: Option<(Harness, String, String)>, // (harness, session_id, session_path)
     // async first message loading
@@ -215,6 +218,13 @@ enum SortKey {
     Created,
     Path,
     LastMsg,
+}
+
+/// Which list the picker modal is currently presenting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PickerKind {
+    Sort,
+    Harness,
 }
 
 fn time_column_label(sort_key: SortKey) -> &'static str {
@@ -300,6 +310,8 @@ impl App {
             settings_claude_command: claude_command_pref.clone(),
             settings_quit_after_launch: quit_after_launch_pref,
             settings_selected_field: 0,
+            picker_kind: None,
+            picker_selected: 0,
             resume_session_request: None,
             first_msg_tx: Some(first_msg_tx.clone()),
             first_msg_rx: first_msg_rx_opt.take(),
@@ -345,6 +357,7 @@ impl App {
             || self.show_settings_modal
             || self.rename_input
             || self.repath_input
+            || self.picker_kind.is_some()
     }
 
     fn clear_pending_list_position(&mut self) {
@@ -585,20 +598,87 @@ impl App {
         self.rebuild_display_rows();
     }
 
-    /// Cycle the harness filter: All -> Claude -> Codex -> Droid -> OpenCode -> All.
-    fn cycle_harness_filter(&mut self) {
+    /// Open the sort-key picker, pre-selecting the current sort key.
+    fn open_sort_picker(&mut self) {
+        self.picker_kind = Some(PickerKind::Sort);
+        self.picker_selected = match self.sort_key {
+            SortKey::Created => 0,
+            SortKey::Path => 1,
+            SortKey::LastMsg => 2,
+        };
+    }
+
+    /// Open the harness-filter picker, pre-selecting the current filter.
+    fn open_harness_picker(&mut self) {
         if self.viewing_archive {
-            // Filter doesn't apply to the Claude-only archive view.
             return;
         }
-        self.harness_filter = match self.harness_filter {
-            None => Some(Harness::Claude),
-            Some(Harness::Claude) => Some(Harness::Codex),
-            Some(Harness::Codex) => Some(Harness::Droid),
-            Some(Harness::Droid) => Some(Harness::Opencode),
-            Some(Harness::Opencode) => None,
+        self.picker_kind = Some(PickerKind::Harness);
+        self.picker_selected = match self.harness_filter {
+            None => 0,
+            Some(Harness::Claude) => 1,
+            Some(Harness::Codex) => 2,
+            Some(Harness::Droid) => 3,
+            Some(Harness::Opencode) => 4,
         };
-        self.reload_unified();
+    }
+
+    /// Apply the picker selection and close the modal.
+    fn confirm_picker(&mut self) {
+        match self.picker_kind {
+            Some(PickerKind::Sort) => {
+                let new_key = match self.picker_selected {
+                    0 => SortKey::Created,
+                    1 => SortKey::Path,
+                    _ => SortKey::LastMsg,
+                };
+                if new_key != self.sort_key {
+                    self.sort_key = new_key;
+                    let _ = save_sort_prefs(self.sort_key, self.sort_desc);
+                    spawn_sort(self);
+                }
+            }
+            Some(PickerKind::Harness) => {
+                let new_filter = match self.picker_selected {
+                    0 => None,
+                    1 => Some(Harness::Claude),
+                    2 => Some(Harness::Codex),
+                    3 => Some(Harness::Droid),
+                    _ => Some(Harness::Opencode),
+                };
+                if new_filter != self.harness_filter {
+                    self.harness_filter = new_filter;
+                    let _ = save_harness_filter_pref(self.harness_filter);
+                    self.reload_unified();
+                }
+            }
+            None => {}
+        }
+        self.picker_kind = None;
+    }
+
+    fn close_picker(&mut self) {
+        self.picker_kind = None;
+    }
+
+    fn picker_item_count(&self) -> usize {
+        match self.picker_kind {
+            Some(PickerKind::Sort) => 3,
+            Some(PickerKind::Harness) => 5,
+            None => 0,
+        }
+    }
+
+    fn move_picker(&mut self, delta: i32) {
+        if self.picker_kind.is_none() {
+            return;
+        }
+        let count = self.picker_item_count();
+        if count == 0 {
+            return;
+        }
+        let i = self.picker_selected as i32 + delta;
+        self.picker_selected = i.rem_euclid(count as i32) as usize;
     }
 
     /// Rebuild the session list from the unified reader using the current filter.
@@ -2554,11 +2634,14 @@ fn render_help_modal(f: &mut ratatui::Frame, area: Rect, app: &App) {
     lines.push(shortcut_line("PgUp/PgDn", "Page through sessions"));
     lines.push(shortcut_line("g / G", "Jump to first / last session"));
     lines.push(shortcut_line("/", "Start typing to search sessions"));
-    lines.push(shortcut_line("s", "Cycle sort key"));
+    lines.push(shortcut_line(
+        "s",
+        "Pick sort key (Created/Path/Last Message)",
+    ));
     lines.push(shortcut_line("o", "Toggle sort order"));
     lines.push(shortcut_line(
         "H",
-        "Cycle harness filter (All/Claude/Codex/Droid/OpenCode)",
+        "Pick harness filter (All/Claude/Codex/Droid/OpenCode)",
     ));
     lines.push(shortcut_line("f", "Filter by selected path"));
     lines.push(shortcut_line("x", "Clear filters and search"));
@@ -2604,6 +2687,93 @@ fn render_help_modal(f: &mut ratatui::Frame, area: Rect, app: &App) {
                 .border_style(Style::default().fg(theme::MODAL_HELP)),
         )
         .wrap(Wrap { trim: true })
+        .style(Style::default().bg(theme::SURFACE_DIM).fg(theme::TEXT));
+
+    f.render_widget(modal, popup_area);
+}
+
+fn render_picker_modal(f: &mut ratatui::Frame, area: Rect, app: &App) {
+    let kind = match app.picker_kind {
+        Some(k) => k,
+        None => return,
+    };
+
+    let (title, options): (&str, Vec<(&str, bool)>) = match kind {
+        PickerKind::Sort => {
+            let current = match app.sort_key {
+                SortKey::Created => 0,
+                SortKey::Path => 1,
+                SortKey::LastMsg => 2,
+            };
+            let opts = vec![
+                ("Created", current == 0),
+                ("Path", current == 1),
+                ("Last Message", current == 2),
+            ];
+            (" Sort By ", opts)
+        }
+        PickerKind::Harness => {
+            let current = match app.harness_filter {
+                None => 0,
+                Some(Harness::Claude) => 1,
+                Some(Harness::Codex) => 2,
+                Some(Harness::Droid) => 3,
+                Some(Harness::Opencode) => 4,
+            };
+            let opts = vec![
+                ("All Harnesses", current == 0),
+                ("Claude Code", current == 1),
+                ("Codex", current == 2),
+                ("Droid", current == 3),
+                ("OpenCode", current == 4),
+            ];
+            (" Harness ", opts)
+        }
+    };
+
+    let popup_area = Rect {
+        x: area.width / 4,
+        y: area.height / 3,
+        width: area.width / 2,
+        height: (options.len() as u16) + 5,
+    };
+
+    f.render_widget(Clear, popup_area);
+
+    let mut lines: Vec<Line> = Vec::new();
+    for (i, (label, is_current)) in options.iter().enumerate() {
+        let selected = i == app.picker_selected;
+        let marker = if selected { "▸ " } else { "  " };
+        let check = if *is_current { " ✓" } else { "" };
+        let style = if selected {
+            Style::default()
+                .fg(theme::SELECTION_FG)
+                .bg(theme::SELECTION_BG)
+                .add_modifier(Modifier::BOLD)
+        } else if *is_current {
+            Style::default().fg(theme::SUCCESS)
+        } else {
+            Style::default().fg(theme::TEXT)
+        };
+        lines.push(Line::from(Span::styled(
+            format!("{}{}{}", marker, label, check),
+            style,
+        )));
+    }
+
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        "↑/↓ navigate  Enter select  Esc cancel",
+        Style::default().fg(theme::TEXT_MUTED),
+    )));
+
+    let modal = Paragraph::new(lines)
+        .block(
+            Block::default()
+                .title(title)
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(theme::MODAL_INFO)),
+        )
         .style(Style::default().bg(theme::SURFACE_DIM).fg(theme::TEXT));
 
     f.render_widget(modal, popup_area);
@@ -3703,6 +3873,9 @@ fn main() -> Result<()> {
                 if app.show_settings_modal {
                     render_settings_modal(f, size, &app);
                 }
+                if app.picker_kind.is_some() {
+                    render_picker_modal(f, size, &app);
+                }
                 if app.show_help_modal {
                     render_help_modal(f, size, &app);
                 }
@@ -3718,7 +3891,17 @@ fn main() -> Result<()> {
                     needs_redraw = true;
                     match app.mode {
                         Mode::List => {
-                            if app.show_help_modal {
+                            if app.picker_kind.is_some() {
+                                match code {
+                                    KeyCode::Esc => app.close_picker(),
+                                    KeyCode::Enter => app.confirm_picker(),
+                                    KeyCode::Up => app.move_picker(-1),
+                                    KeyCode::Down => app.move_picker(1),
+                                    KeyCode::Char('k') => app.move_picker(-1),
+                                    KeyCode::Char('j') => app.move_picker(1),
+                                    _ => {}
+                                }
+                            } else if app.show_help_modal {
                                 match code {
                                     KeyCode::Esc | KeyCode::Char('?') => {
                                         app.show_help_modal = false;
@@ -3768,13 +3951,10 @@ fn main() -> Result<()> {
                                         app.show_settings_modal = false;
                                     }
                                     KeyCode::Char('s') if !app.is_input_active() => {
-                                        cycle_sort_key(&mut app);
-                                        let _ = save_sort_prefs(app.sort_key, app.sort_desc);
-                                        spawn_sort(&mut app);
+                                        app.open_sort_picker();
                                     }
                                     KeyCode::Char('H') if !app.is_input_active() => {
-                                        app.cycle_harness_filter();
-                                        let _ = save_harness_filter_pref(app.harness_filter);
+                                        app.open_harness_picker();
                                     }
                                     KeyCode::Char('o') if !app.is_input_active() => {
                                         app.sort_desc = !app.sort_desc;
@@ -4093,7 +4273,17 @@ fn main() -> Result<()> {
                             }
                         }
                         Mode::View => {
-                            if app.show_help_modal {
+                            if app.picker_kind.is_some() {
+                                match code {
+                                    KeyCode::Esc => app.close_picker(),
+                                    KeyCode::Enter => app.confirm_picker(),
+                                    KeyCode::Up => app.move_picker(-1),
+                                    KeyCode::Down => app.move_picker(1),
+                                    KeyCode::Char('k') => app.move_picker(-1),
+                                    KeyCode::Char('j') => app.move_picker(1),
+                                    _ => {}
+                                }
+                            } else if app.show_help_modal {
                                 match code {
                                     KeyCode::Esc | KeyCode::Char('?') => {
                                         app.show_help_modal = false;
@@ -4586,14 +4776,6 @@ fn single_line_preview(s: &str, max_chars: usize) -> String {
         }
     }
     out.trim().to_string()
-}
-
-fn cycle_sort_key(app: &mut App) {
-    app.sort_key = match app.sort_key {
-        SortKey::Created => SortKey::Path,
-        SortKey::Path => SortKey::LastMsg,
-        SortKey::LastMsg => SortKey::Created,
-    };
 }
 
 fn order_label(app: &App) -> &'static str {
