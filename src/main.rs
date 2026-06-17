@@ -196,7 +196,7 @@ struct App {
     settings_quit_after_launch: bool,
     settings_selected_field: usize, // 0 = claude_command, 1 = quit_after_launch
     // resume session
-    resume_session_request: Option<(String, String)>, // (session_id, session_path)
+    resume_session_request: Option<(Harness, String, String)>, // (harness, session_id, session_path)
     // async first message loading
     first_msg_tx: Option<Sender<FirstMsgRequest>>,
     first_msg_rx: Option<Receiver<FirstMsgResult>>,
@@ -2444,6 +2444,7 @@ fn render_info_modal(f: &mut ratatui::Frame, area: Rect, app: &App) {
     let info_text = format!(
         "Session Information\n\
         \n\
+        Harness: {}\n\
         ID: {}\n\
         Path: {}\n\
         File: {}\n\
@@ -2452,6 +2453,7 @@ fn render_info_modal(f: &mut ratatui::Frame, area: Rect, app: &App) {
         Message Count: {}\n\
         \n\
         Press ESC to close",
+        selected_row.harness.label(),
         selected_row.id,
         if selected_row.path.is_empty() {
             "Not set"
@@ -2703,10 +2705,36 @@ fn render_settings_modal(f: &mut ratatui::Frame, area: Rect, app: &App) {
 }
 
 fn resume_claude_session(claude_command: &str, session_id: &str, session_path: &str) -> Result<()> {
+    run_resume_command(claude_command, &["--resume", session_id], session_path)
+}
+
+/// Resume a Codex CLI session: `codex resume <id>`.
+fn resume_codex_session(codex_command: &str, session_id: &str, session_path: &str) -> Result<()> {
+    run_resume_command(codex_command, &["resume", session_id], session_path)
+}
+
+/// Resume a Factory Droid session: `droid --resume <id>`.
+/// Missions cannot be resumed interactively and are rejected upstream.
+fn resume_droid_session(droid_command: &str, session_id: &str, session_path: &str) -> Result<()> {
+    run_resume_command(droid_command, &["--resume", session_id], session_path)
+}
+
+/// Resume an OpenCode session: `opencode --session <id>`.
+fn resume_opencode_session(
+    opencode_command: &str,
+    session_id: &str,
+    session_path: &str,
+) -> Result<()> {
+    run_resume_command(opencode_command, &["--session", session_id], session_path)
+}
+
+/// Spawn an external resume command in the foreground, inheriting the TTY.
+/// `command` may include leading args (e.g. `"my-claude --flag"`); `extra_args`
+/// are appended after any such args, followed by nothing else.
+fn run_resume_command(command: &str, extra_args: &[&str], session_path: &str) -> Result<()> {
     use std::process::Command;
 
-    // Parse the command string to handle switches like "claude --my-switch"
-    let command_parts: Vec<&str> = claude_command.split_whitespace().collect();
+    let command_parts: Vec<&str> = command.split_whitespace().collect();
     if command_parts.is_empty() {
         return Err(anyhow::anyhow!("Empty command string"));
     }
@@ -2714,26 +2742,21 @@ fn resume_claude_session(claude_command: &str, session_id: &str, session_path: &
     let program = command_parts[0];
     let mut cmd = Command::new(program);
 
-    // Add any existing arguments from the command string
     if command_parts.len() > 1 {
         cmd.args(&command_parts[1..]);
     }
 
-    // Set working directory for the command if session path exists
     if !session_path.is_empty() && std::path::Path::new(session_path).exists() {
         cmd.current_dir(session_path);
     }
 
-    // Add the --resume arguments
-    cmd.arg("--resume").arg(session_id);
+    cmd.args(extra_args);
 
     let status = cmd.status();
 
     match status {
         Ok(exit_status) => {
-            // Print informational message regardless of exit status
-            let full_command = format!("{} --resume {}", claude_command, session_id);
-
+            let full_command = format!("{} {}", command, extra_args.join(" "));
             let directory =
                 if !session_path.is_empty() && std::path::Path::new(session_path).exists() {
                     session_path
@@ -2741,21 +2764,36 @@ fn resume_claude_session(claude_command: &str, session_id: &str, session_path: &
                     "current directory"
                 };
 
-            println!(
-                "Ran `{}` for session {} in directory {}",
-                full_command, session_id, directory
-            );
+            println!("Ran `{}` in directory {}", full_command, directory);
 
             if exit_status.success() {
                 Ok(())
             } else {
                 Err(anyhow::anyhow!(
-                    "Claude command exited with status: {}",
+                    "Resume command exited with status: {}",
                     exit_status.code().unwrap_or(-1)
                 ))
             }
         }
-        Err(e) => Err(anyhow::anyhow!("Failed to execute claude command: {}", e)),
+        Err(e) => Err(anyhow::anyhow!("Failed to execute resume command: {}", e)),
+    }
+}
+
+/// Dispatch a resume request to the right harness command.
+fn resume_session(harness: Harness, session_id: &str, session_path: &str, app: &App) -> Result<()> {
+    match harness {
+        Harness::Claude => {
+            resume_claude_session(&app.settings_claude_command, session_id, session_path)
+        }
+        Harness::Codex => {
+            resume_codex_session(&load_codex_command_pref(), session_id, session_path)
+        }
+        Harness::Droid => {
+            resume_droid_session(&load_droid_command_pref(), session_id, session_path)
+        }
+        Harness::Opencode => {
+            resume_opencode_session(&load_opencode_command_pref(), session_id, session_path)
+        }
     }
 }
 
@@ -3588,53 +3626,60 @@ fn main() -> Result<()> {
         }
 
         // Handle resume session request
-        if let Some((session_id, session_path)) = app.resume_session_request.take() {
-            // Restore terminal state before launching external command
-            crossterm::terminal::disable_raw_mode()?;
-            crossterm::execute!(
-                terminal.backend_mut(),
-                crossterm::cursor::Show,
-                crossterm::event::DisableMouseCapture,
-                crossterm::terminal::LeaveAlternateScreen
-            )?;
+        if let Some((harness, session_id, session_path)) = app.resume_session_request.take() {
+            // Droid missions are autonomous and cannot be resumed interactively.
+            let is_mission = harness == Harness::Droid
+                && app
+                    .display_rows
+                    .iter()
+                    .find_map(|dr| match dr {
+                        DisplayRow::Conversation(r) if r.id == session_id => Some(r.is_mission),
+                        _ => None,
+                    })
+                    .unwrap_or(false);
+            if is_mission {
+                eprintln!("Cannot resume a Droid mission (missions are autonomous).");
+                needs_redraw = true;
+            } else {
+                // Restore terminal state before launching external command
+                crossterm::terminal::disable_raw_mode()?;
+                crossterm::execute!(
+                    terminal.backend_mut(),
+                    crossterm::cursor::Show,
+                    crossterm::event::DisableMouseCapture,
+                    crossterm::terminal::LeaveAlternateScreen
+                )?;
 
-            // Execute claude command with proper terminal state
-            let result =
-                resume_claude_session(&app.settings_claude_command, &session_id, &session_path);
+                let result = resume_session(harness, &session_id, &session_path, &app);
 
-            // Handle the result based on quit_after_launch setting
-            match result {
-                Ok(_) => {
-                    if app.settings_quit_after_launch {
-                        // Write CD path to temp file for shell integration to pick up
-                        // This allows the parent shell to cd to the session's directory
-                        if !session_path.is_empty() && std::path::Path::new(&session_path).exists()
-                        {
-                            if let Ok(cd_file) = std::env::var("__AGENT_HISTORY_CD_FILE__") {
-                                let _ = std::fs::write(&cd_file, &session_path);
+                match result {
+                    Ok(_) => {
+                        if app.settings_quit_after_launch {
+                            if !session_path.is_empty()
+                                && std::path::Path::new(&session_path).exists()
+                            {
+                                if let Ok(cd_file) = std::env::var("__AGENT_HISTORY_CD_FILE__") {
+                                    let _ = std::fs::write(&cd_file, &session_path);
+                                }
                             }
+                            return Ok(());
+                        } else {
+                            crossterm::terminal::enable_raw_mode()?;
+                            crossterm::execute!(
+                                terminal.backend_mut(),
+                                crossterm::terminal::EnterAlternateScreen,
+                                crossterm::event::EnableMouseCapture,
+                                crossterm::cursor::Hide,
+                                crossterm::terminal::Clear(crossterm::terminal::ClearType::All)
+                            )?;
+                            terminal.clear()?;
+                            needs_redraw = true;
                         }
-                        // Command executed successfully, exit the app
-                        return Ok(());
-                    } else {
-                        // Restore terminal state and return to TUI
-                        crossterm::terminal::enable_raw_mode()?;
-                        crossterm::execute!(
-                            terminal.backend_mut(),
-                            crossterm::terminal::EnterAlternateScreen,
-                            crossterm::event::EnableMouseCapture,
-                            crossterm::cursor::Hide,
-                            crossterm::terminal::Clear(crossterm::terminal::ClearType::All)
-                        )?;
-                        terminal.clear()?;
-                        needs_redraw = true;
-                        // Continue the main loop
                     }
-                }
-                Err(e) => {
-                    // Show error message and exit regardless of setting
-                    eprintln!("Failed to resume session: {}", e);
-                    return Err(e);
+                    Err(e) => {
+                        eprintln!("Failed to resume session: {}", e);
+                        return Err(e);
+                    }
                 }
             }
         }
@@ -3770,8 +3815,11 @@ fn main() -> Result<()> {
                                             if let Some(DisplayRow::Conversation(row)) =
                                                 app.display_rows.get(app.selected)
                                             {
-                                                app.resume_session_request =
-                                                    Some((row.id.clone(), row.path.clone()));
+                                                app.resume_session_request = Some((
+                                                    row.harness,
+                                                    row.id.clone(),
+                                                    row.path.clone(),
+                                                ));
                                             }
                                         }
                                     }
@@ -4321,8 +4369,11 @@ fn main() -> Result<()> {
                                         if let Some(DisplayRow::Conversation(row)) =
                                             app.display_rows.get(app.selected)
                                         {
-                                            app.resume_session_request =
-                                                Some((row.id.clone(), row.path.clone()));
+                                            app.resume_session_request = Some((
+                                                row.harness,
+                                                row.id.clone(),
+                                                row.path.clone(),
+                                            ));
                                         }
                                     }
                                     KeyCode::Char('p') if !app.is_input_active() => {
@@ -4864,6 +4915,30 @@ fn save_claude_command_pref(command: &str) -> Result<()> {
     v["claude_command"] = serde_json::json!(command);
     write_config_json(&v)?;
     Ok(())
+}
+
+fn load_codex_command_pref() -> String {
+    let v = read_config_json();
+    v.get("codex_command")
+        .and_then(|x| x.as_str())
+        .unwrap_or("codex")
+        .to_string()
+}
+
+fn load_droid_command_pref() -> String {
+    let v = read_config_json();
+    v.get("droid_command")
+        .and_then(|x| x.as_str())
+        .unwrap_or("droid")
+        .to_string()
+}
+
+fn load_opencode_command_pref() -> String {
+    let v = read_config_json();
+    v.get("opencode_command")
+        .and_then(|x| x.as_str())
+        .unwrap_or("opencode")
+        .to_string()
 }
 
 fn load_quit_after_launch_pref() -> bool {
