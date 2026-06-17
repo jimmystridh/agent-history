@@ -1,5 +1,5 @@
 use anyhow::Result;
-use agent_history_lib::{archive_root_dir, unarchive_session, ChatReader};
+use agent_history_lib::{archive_root_dir, unarchive_session, AgentHistory};
 use clap::Args;
 
 use crate::models::ActionOutput;
@@ -10,17 +10,19 @@ pub struct UnarchiveArgs {
     pub id: String,
 }
 
-pub fn execute(reader: &ChatReader, args: &UnarchiveArgs) -> Result<ActionOutput> {
-    let archive_dir = archive_root_dir(reader.projects_dir());
+pub fn execute(history: &AgentHistory, args: &UnarchiveArgs) -> Result<ActionOutput> {
+    let archive_dir = archive_root_dir(history.claude_projects_dir());
 
     if !archive_dir.exists() {
         return Err(anyhow::anyhow!("No archive directory found"));
     }
 
-    let archive_reader = ChatReader::with_projects_dir(archive_dir.clone());
-    let (meta, _) = archive_reader.get_messages_by_id(&args.id)?;
+    let archive_reader = agent_history_lib::ChatReader::with_projects_dir(archive_dir.clone());
+    let (meta, _) = archive_reader
+        .get_messages_by_id(&args.id)
+        .map_err(|_| anyhow::anyhow!("Archived session not found: {}", args.id))?;
 
-    let result = unarchive_session(&meta.file, &archive_dir, reader.projects_dir())?;
+    let result = unarchive_session(&meta.file, &archive_dir, history.claude_projects_dir())?;
 
     Ok(ActionOutput {
         action: "Unarchived".into(),

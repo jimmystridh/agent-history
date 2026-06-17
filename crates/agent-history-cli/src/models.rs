@@ -1,5 +1,5 @@
 use anyhow::Result;
-use agent_history_lib::short_path;
+use agent_history_lib::{short_path, Harness};
 use serde::Serialize;
 
 use crate::output::Formattable;
@@ -7,7 +7,10 @@ use crate::output::Formattable;
 #[derive(Debug, Clone, Serialize)]
 pub struct ConversationItem {
     pub id: String,
+    pub harness: Harness,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub custom_title: Option<String>,
@@ -15,8 +18,10 @@ pub struct ConversationItem {
     pub first_prompt: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub git_branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub created_at: Option<i64>,
     pub archived: bool,
+    pub is_mission: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -45,6 +50,7 @@ impl Formattable for ConversationListOutput {
                 .unwrap_or_else(|| "(no title)".into());
 
             let archived_marker = if conv.archived { " [archived]" } else { "" };
+            let mission_marker = if conv.is_mission { " 🚀" } else { "" };
             let branch_marker = conv
                 .git_branch
                 .as_ref()
@@ -52,8 +58,14 @@ impl Formattable for ConversationListOutput {
                 .unwrap_or_default();
 
             out.push_str(&format!(
-                "- **{}**{}{}\n  {}\n  {}\n\n",
-                conv.id, archived_marker, branch_marker, path_display, title_display
+                "- **[{}] {}**{}{}{}\n  {}\n  {}\n\n",
+                conv.harness.badge(),
+                conv.id,
+                archived_marker,
+                mission_marker,
+                branch_marker,
+                path_display,
+                title_display
             ));
         }
 
@@ -79,6 +91,7 @@ pub struct MessageItem {
 #[derive(Debug, Clone, Serialize)]
 pub struct ConversationOutput {
     pub id: String,
+    pub harness: Harness,
     pub path: Option<String>,
     pub summary: Option<String>,
     pub messages: Vec<MessageItem>,
@@ -94,7 +107,8 @@ impl Formattable for ConversationOutput {
             .map(|p| short_path(p))
             .unwrap_or_else(|| "(no path)".into());
 
-        out.push_str(&format!("# Conversation: {}\n\n", self.id));
+        out.push_str(&format!("# [{}] Conversation: {}\n\n", self.harness.badge(), self.id));
+        out.push_str(&format!("**Harness:** {}\n", self.harness.label()));
         out.push_str(&format!("**Path:** {}\n", path_display));
 
         if let Some(summary) = &self.summary {
@@ -123,6 +137,7 @@ impl Formattable for ConversationOutput {
 #[derive(Debug, Clone, Serialize)]
 pub struct SearchResultItem {
     pub id: String,
+    pub harness: Harness,
     pub path: Option<String>,
     pub summary: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -164,7 +179,8 @@ impl Formattable for SearchOutput {
                 .map(|b| format!(" ({})", b))
                 .unwrap_or_default();
 
-            out.push_str(&format!("## {}{}{}\n\n", result.id, archived_marker, branch_marker));
+            out.push_str(&format!("## [{}] {}{}{}\n\n", result.harness.badge(), result.id, archived_marker, branch_marker));
+            out.push_str(&format!("**Harness:** {}\n", result.harness.label()));
             out.push_str(&format!("**Path:** {}\n", path_display));
 
             if let Some(title) = &result.custom_title {

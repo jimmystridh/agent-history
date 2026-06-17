@@ -1,5 +1,5 @@
 use anyhow::Result;
-use agent_history_lib::{archive_root_dir, rename_session, update_custom_title, ChatReader};
+use agent_history_lib::{archive_root_dir, rename_session, update_custom_title, AgentHistory};
 use clap::Args;
 
 use crate::models::ActionOutput;
@@ -13,16 +13,16 @@ pub struct RenameArgs {
     pub name: String,
 }
 
-pub fn execute(reader: &ChatReader, args: &RenameArgs) -> Result<ActionOutput> {
-    let (meta, _) = match reader.get_messages_by_id(&args.id) {
+pub fn execute(history: &AgentHistory, args: &RenameArgs) -> Result<ActionOutput> {
+    let (meta, _) = match history.claude_reader().get_messages_by_id(&args.id) {
         Ok(r) => r,
         Err(_) => {
-            let archive_dir = archive_root_dir(reader.projects_dir());
+            let archive_dir = archive_root_dir(history.claude_projects_dir());
             if archive_dir.exists() {
-                let archive_reader = ChatReader::with_projects_dir(archive_dir);
-                archive_reader.get_messages_by_id(&args.id)?
+                let archive_reader = agent_history_lib::ChatReader::with_projects_dir(archive_dir);
+                archive_reader.get_messages_by_id(&args.id).map_err(|_| anyhow::anyhow!("Claude Code session not found: {}", args.id))?
             } else {
-                return Err(anyhow::anyhow!("Session not found: {}", args.id));
+                return Err(anyhow::anyhow!("Claude Code session not found: {}", args.id));
             }
         }
     };

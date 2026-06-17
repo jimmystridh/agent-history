@@ -3,23 +3,46 @@ mod models;
 mod output;
 
 use anyhow::Result;
-use agent_history_lib::ChatReader;
+use agent_history_lib::{AgentHistory, Harness};
 use clap::{Parser, Subcommand};
 
 use commands::{archive, duplicate, list, rename, repath, search, show, unarchive};
 use output::{Formattable, OutputFormat};
 
 #[derive(Parser)]
-#[command(name = "cch")]
-#[command(about = "Claude Code History - CLI tool for managing conversation history")]
+#[command(name = "ah")]
+#[command(about = "Agent History - CLI for browsing agent coding session history (Claude Code, Codex, Droid, OpenCode)")]
 #[command(version)]
 struct Cli {
     /// Output format
     #[arg(short, long, value_enum, default_value_t = OutputFormat::Markdown)]
     format: OutputFormat,
 
+    /// Filter to a single harness. Repeatable values: claude, codex, droid, opencode.
+    #[arg(short = 'H', long, value_enum)]
+    harness: Option<HarnessArg>,
+
     #[command(subcommand)]
     command: Commands,
+}
+
+#[derive(clap::ValueEnum, Clone, Copy, Debug)]
+enum HarnessArg {
+    Claude,
+    Codex,
+    Droid,
+    Opencode,
+}
+
+impl From<HarnessArg> for Harness {
+    fn from(value: HarnessArg) -> Self {
+        match value {
+            HarnessArg::Claude => Harness::Claude,
+            HarnessArg::Codex => Harness::Codex,
+            HarnessArg::Droid => Harness::Droid,
+            HarnessArg::Opencode => Harness::Opencode,
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -33,35 +56,36 @@ enum Commands {
     /// Search conversations by content or summary
     Search(search::SearchArgs),
 
-    /// Rename a session (update summary)
+    /// Rename a session (update summary) — Claude Code only
     Rename(rename::RenameArgs),
 
-    /// Archive a session
+    /// Archive a session — Claude Code only
     Archive(archive::ArchiveArgs),
 
-    /// Restore an archived session
+    /// Restore an archived session — Claude Code only
     Unarchive(unarchive::UnarchiveArgs),
 
-    /// Duplicate a session
+    /// Duplicate a session — Claude Code only
     Duplicate(duplicate::DuplicateArgs),
 
-    /// Change a session's project path
+    /// Change a session's project path — Claude Code only
     Repath(repath::RepathArgs),
 }
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    let reader = ChatReader::new();
+    let history = AgentHistory::new();
+    let filter = cli.harness.map(Harness::from);
 
     let output = match &cli.command {
-        Commands::List(args) => list::execute(&reader, args)?.format(cli.format)?,
-        Commands::Show(args) => show::execute(&reader, args)?.format(cli.format)?,
-        Commands::Search(args) => search::execute(&reader, args)?.format(cli.format)?,
-        Commands::Rename(args) => rename::execute(&reader, args)?.format(cli.format)?,
-        Commands::Archive(args) => archive::execute(&reader, args)?.format(cli.format)?,
-        Commands::Unarchive(args) => unarchive::execute(&reader, args)?.format(cli.format)?,
-        Commands::Duplicate(args) => duplicate::execute(&reader, args)?.format(cli.format)?,
-        Commands::Repath(args) => repath::execute(&reader, args)?.format(cli.format)?,
+        Commands::List(args) => list::execute(&history, filter, args)?.format(cli.format)?,
+        Commands::Show(args) => show::execute(&history, filter, args)?.format(cli.format)?,
+        Commands::Search(args) => search::execute(&history, filter, args)?.format(cli.format)?,
+        Commands::Rename(args) => rename::execute(&history, args)?.format(cli.format)?,
+        Commands::Archive(args) => archive::execute(&history, args)?.format(cli.format)?,
+        Commands::Unarchive(args) => unarchive::execute(&history, args)?.format(cli.format)?,
+        Commands::Duplicate(args) => duplicate::execute(&history, args)?.format(cli.format)?,
+        Commands::Repath(args) => repath::execute(&history, args)?.format(cli.format)?,
     };
 
     print!("{}", output);
