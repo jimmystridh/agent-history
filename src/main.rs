@@ -1,9 +1,9 @@
-use anyhow::{anyhow, Context, Result};
 use agent_history_lib::{
-    archive_root_dir, archive_session, duplicate_session,
-    rename_session as lib_rename_session, repath_session as lib_repath_session,
-    sort_conversations_by_earliest, unarchive_session, AgentHistory, ChatReader, Harness, Message,
+    archive_root_dir, archive_session, duplicate_session, rename_session as lib_rename_session,
+    repath_session as lib_repath_session, sort_conversations_by_earliest, unarchive_session,
+    AgentHistory, ChatReader, Harness, Message,
 };
+use anyhow::{anyhow, Context, Result};
 use crossterm::event::{
     self, Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
@@ -24,10 +24,10 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
-use tempfile::TempDir;
 use syntect::easy::HighlightLines;
 use syntect::highlighting::{FontStyle, Style as SyntectStyle, Theme, ThemeSet};
 use syntect::parsing::{SyntaxReference, SyntaxSet};
+use tempfile::TempDir;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -610,7 +610,12 @@ impl App {
         if self.list_search_query.is_empty() {
             self.rows = self.all_rows.clone();
             if let Some(fp) = &self.filter_path {
-                self.rows = self.rows.iter().filter(|r| &r.path == fp).cloned().collect();
+                self.rows = self
+                    .rows
+                    .iter()
+                    .filter(|r| &r.path == fp)
+                    .cloned()
+                    .collect();
             }
             apply_sort(self);
             self.selected = 0;
@@ -681,22 +686,29 @@ fn lines_for_message(
     let (prefix, title, header_text) = if msg.role == "user" {
         (
             Span::styled("▸ ", Style::default().fg(theme::SUCCESS)),
-            Span::styled("You", Style::default().fg(theme::SUCCESS).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                "You",
+                Style::default()
+                    .fg(theme::SUCCESS)
+                    .add_modifier(Modifier::BOLD),
+            ),
             "You:",
         )
     } else if is_tool {
         (
             Span::styled("◂ ", Style::default().fg(theme::MUTED)),
-            Span::styled(
-                "Tool",
-                Style::default().fg(theme::MUTED),
-            ),
+            Span::styled("Tool", Style::default().fg(theme::MUTED)),
             "Tool Result:",
         )
     } else {
         (
             Span::styled("◂ ", Style::default().fg(theme::INFO)),
-            Span::styled("Claude", Style::default().fg(theme::INFO).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                "Claude",
+                Style::default()
+                    .fg(theme::INFO)
+                    .add_modifier(Modifier::BOLD),
+            ),
             "Assistant:",
         )
     };
@@ -715,10 +727,7 @@ fn lines_for_message(
                 CODE_INDENT.to_string(),
                 Style::default().fg(theme::SURFACE_BORDER),
             ),
-            Span::styled(
-                summary.clone(),
-                Style::default().fg(theme::MUTED_DIM),
-            ),
+            Span::styled(summary.clone(), Style::default().fg(theme::MUTED_DIM)),
         ]));
         texts.push(format!("{}{}", CODE_INDENT, summary));
         return (out, texts);
@@ -769,15 +778,9 @@ fn lines_for_message(
                 Style::default().fg(theme::SURFACE_BORDER),
             ));
             let content_span = if is_tool {
-                Span::styled(
-                    raw_line.to_string(),
-                    Style::default().fg(theme::MUTED),
-                )
+                Span::styled(raw_line.to_string(), Style::default().fg(theme::MUTED))
             } else {
-                Span::styled(
-                    raw_line.to_string(),
-                    Style::default().fg(theme::TEXT),
-                )
+                Span::styled(raw_line.to_string(), Style::default().fg(theme::TEXT))
             };
             spans.push(content_span);
             out.push(Line::from(spans));
@@ -1109,11 +1112,7 @@ fn render_list(f: &mut ratatui::Frame, area: Rect, app: &App) {
     let path_w = ((width as f32 * 0.35) as usize).clamp(20, 50);
     let msg_w = width.saturating_sub(badge_w + date_w + path_w + 9);
 
-    let sorting_indicator = if app.sorting_in_progress {
-        " ⏳"
-    } else {
-        ""
-    };
+    let sorting_indicator = if app.sorting_in_progress { " ⏳" } else { "" };
     let search_indicator = if app.list_search_in_progress {
         " ⏳"
     } else {
@@ -1238,16 +1237,25 @@ fn render_list(f: &mut ratatui::Frame, area: Rect, app: &App) {
                     }
                     let cells: Vec<Cell> = vec![
                         Cell::from(pad("", badge_w)),
-                        Cell::from(Span::styled("│", Style::default().fg(theme::SURFACE_BORDER))),
+                        Cell::from(Span::styled(
+                            "│",
+                            Style::default().fg(theme::SURFACE_BORDER),
+                        )),
                         Cell::from(pad(&date, date_w)),
-                        Cell::from(Span::styled("│", Style::default().fg(theme::SURFACE_BORDER))),
+                        Cell::from(Span::styled(
+                            "│",
+                            Style::default().fg(theme::SURFACE_BORDER),
+                        )),
                         Cell::from(Span::styled(
                             pad(&cwd, path_w),
                             Style::default()
                                 .fg(theme::WARNING_BRIGHT)
                                 .add_modifier(Modifier::BOLD),
                         )),
-                        Cell::from(Span::styled("│", Style::default().fg(theme::SURFACE_BORDER))),
+                        Cell::from(Span::styled(
+                            "│",
+                            Style::default().fg(theme::SURFACE_BORDER),
+                        )),
                         Cell::from(pad(msg, msg_w)),
                     ];
                     Row::new(cells).style(style)
@@ -1279,14 +1287,23 @@ fn render_list(f: &mut ratatui::Frame, area: Rect, app: &App) {
                             pad(r.harness.badge(), badge_w),
                             Style::default().fg(harness_color(r.harness)),
                         )),
-                        Cell::from(Span::styled("│", Style::default().fg(theme::SURFACE_BORDER))),
+                        Cell::from(Span::styled(
+                            "│",
+                            Style::default().fg(theme::SURFACE_BORDER),
+                        )),
                         Cell::from(pad(&date, date_w)),
-                        Cell::from(Span::styled("│", Style::default().fg(theme::SURFACE_BORDER))),
+                        Cell::from(Span::styled(
+                            "│",
+                            Style::default().fg(theme::SURFACE_BORDER),
+                        )),
                         Cell::from(Span::styled(
                             pad(&cwd, path_w),
                             Style::default().fg(theme::WARNING),
                         )),
-                        Cell::from(Span::styled("│", Style::default().fg(theme::SURFACE_BORDER))),
+                        Cell::from(Span::styled(
+                            "│",
+                            Style::default().fg(theme::SURFACE_BORDER),
+                        )),
                         Cell::from(pad(msg, msg_w)),
                     ];
                     Row::new(cells).style(style)
@@ -1372,10 +1389,7 @@ fn render_view(f: &mut ratatui::Frame, area: Rect, app: &App) {
         format!(" Path: {}_  — Enter save  Esc cancel", app.repath_query)
     } else if !app.search_query.is_empty() {
         if app.search_matches.is_empty() {
-            format!(
-                " 0/0 — / search — t tools — T expand — {} ",
-                archive_action
-            )
+            format!(" 0/0 — / search — t tools — T expand — {} ", archive_action)
         } else {
             format!(
                 " {}/{} — n/N next/prev — / search — t tools — T expand — {} ",
@@ -1541,7 +1555,10 @@ fn open_selected_session(app: &mut App, viewport_height: Option<u16>) {
             cached.clone()
         } else {
             let file_path = PathBuf::from(&row.file_path);
-            match app.history.get_messages_for(row.harness, row.is_mission, &row.id, &file_path) {
+            match app
+                .history
+                .get_messages_for(row.harness, row.is_mission, &row.id, &file_path)
+            {
                 Ok(fetched) => {
                     app.messages_cache.insert(row.id.clone(), fetched.clone());
                     fetched
@@ -1582,8 +1599,8 @@ fn archive_selected_session(app: &mut App) -> Result<()> {
     }
 
     let original_path = PathBuf::from(&selected_row.file_path);
-    let action = archive_session(&original_path, &app.projects_dir)
-        .map_err(|e| anyhow!("{}", e))?;
+    let action =
+        archive_session(&original_path, &app.projects_dir).map_err(|e| anyhow!("{}", e))?;
 
     app.messages_cache.remove(&selected_row.id);
     app.first_msg_pending.remove(&selected_row.id);
@@ -1802,8 +1819,7 @@ fn sort_rows_by(rows: &mut [RowItem], key: SortKey, desc: bool) {
         SortKey::LastMsg => {
             for row in rows.iter_mut() {
                 if row.last_msg_ms.is_none() {
-                    row.last_msg_ms =
-                        ChatReader::latest_message_time_ms(&row.file_path);
+                    row.last_msg_ms = ChatReader::latest_message_time_ms(&row.file_path);
                 }
             }
             if desc {
@@ -2236,13 +2252,21 @@ fn refresh_view_after_tool_toggle(
 ) {
     // Get the id of the currently viewed conversation
     let viewed = match app.display_rows.get(app.selected) {
-        Some(DisplayRow::Conversation(row)) => Some((row.id.clone(), row.harness, row.is_mission, row.file_path.clone())),
+        Some(DisplayRow::Conversation(row)) => Some((
+            row.id.clone(),
+            row.harness,
+            row.is_mission,
+            row.file_path.clone(),
+        )),
         _ => None,
     };
     if let Some((id, harness, is_mission, file_path)) = viewed {
         if !app.messages_cache.contains_key(&id) {
             let path = PathBuf::from(&file_path);
-            if let Ok(msgs) = app.history.get_messages_for(harness, is_mission, &id, &path) {
+            if let Ok(msgs) = app
+                .history
+                .get_messages_for(harness, is_mission, &id, &path)
+            {
                 app.messages_cache.insert(id.clone(), msgs);
             }
         }
@@ -2524,7 +2548,10 @@ fn render_help_modal(f: &mut ratatui::Frame, area: Rect, app: &App) {
     lines.push(shortcut_line("/", "Start typing to search sessions"));
     lines.push(shortcut_line("s", "Cycle sort key"));
     lines.push(shortcut_line("o", "Toggle sort order"));
-    lines.push(shortcut_line("H", "Cycle harness filter (All/Claude/Codex/Droid/OpenCode)"));
+    lines.push(shortcut_line(
+        "H",
+        "Cycle harness filter (All/Claude/Codex/Droid/OpenCode)",
+    ));
     lines.push(shortcut_line("f", "Filter by selected path"));
     lines.push(shortcut_line("x", "Clear filters and search"));
     lines.push(shortcut_line("w", "Toggle filesystem watcher"));
@@ -2590,7 +2617,9 @@ fn render_settings_modal(f: &mut ratatui::Frame, area: Rect, app: &App) {
     let mut lines = vec![
         Line::from(Span::styled(
             "Configuration",
-            Style::default().fg(theme::WARNING).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(theme::WARNING)
+                .add_modifier(Modifier::BOLD),
         )),
         Line::from(""),
     ];
@@ -2804,92 +2833,383 @@ fn setup_demo_data() -> Result<(TempDir, PathBuf)> {
         .prefix("agent-history-demo-")
         .tempdir()
         .context("Failed to create temp directory for demo data")?;
-    
+
     let projects_dir = temp_dir.path().join("projects");
     fs::create_dir_all(&projects_dir)?;
-    
+
     let now = chrono::Utc::now().timestamp_millis();
-    
+
     // Define demo conversations with real tech references and humor
     let conversations: Vec<(&str, &str, i64, &str, Option<&str>)> = vec![
         // Web/React conversations
-        ("-Users-demo-react-app", "a1b2c3d4-e5f6-7890-abcd-ef1234567890", now - 3600000, "/Users/demo/react-app", Some("Created a TypeScript React Button component")),
-        ("-Users-demo-react-app", "b2c3d4e5-f6a7-8901-bcde-f23456789012", now - 7200000, "/Users/demo/react-app", Some("Fixed useState hook infinite loop")),
-        ("-Users-demo-nextjs-site", "c3d4e5f6-a7b8-9012-cdef-345678901234", now - 10800000, "/Users/demo/nextjs-site", Some("Set up Next.js 14 app router with server components")),
-        ("-Users-demo-nextjs-site", "d4e5f6a7-b8c9-0123-def4-456789012345", now - 14400000, "/Users/demo/nextjs-site", Some("Debugged hydration mismatch in Next.js")),
-        ("-Users-demo-vue-app", "e5f6a7b8-c9d0-1234-ef56-789012345678", now - 18000000, "/Users/demo/vue-app", Some("Migrated from Vue 2 to Vue 3 Composition API")),
-        ("-Users-demo-svelte-kit", "f6a7b8c9-d0e1-2345-f678-901234567890", now - 21600000, "/Users/demo/svelte-kit", Some("Built SvelteKit form with validation")),
-        
+        (
+            "-Users-demo-react-app",
+            "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+            now - 3600000,
+            "/Users/demo/react-app",
+            Some("Created a TypeScript React Button component"),
+        ),
+        (
+            "-Users-demo-react-app",
+            "b2c3d4e5-f6a7-8901-bcde-f23456789012",
+            now - 7200000,
+            "/Users/demo/react-app",
+            Some("Fixed useState hook infinite loop"),
+        ),
+        (
+            "-Users-demo-nextjs-site",
+            "c3d4e5f6-a7b8-9012-cdef-345678901234",
+            now - 10800000,
+            "/Users/demo/nextjs-site",
+            Some("Set up Next.js 14 app router with server components"),
+        ),
+        (
+            "-Users-demo-nextjs-site",
+            "d4e5f6a7-b8c9-0123-def4-456789012345",
+            now - 14400000,
+            "/Users/demo/nextjs-site",
+            Some("Debugged hydration mismatch in Next.js"),
+        ),
+        (
+            "-Users-demo-vue-app",
+            "e5f6a7b8-c9d0-1234-ef56-789012345678",
+            now - 18000000,
+            "/Users/demo/vue-app",
+            Some("Migrated from Vue 2 to Vue 3 Composition API"),
+        ),
+        (
+            "-Users-demo-svelte-kit",
+            "f6a7b8c9-d0e1-2345-f678-901234567890",
+            now - 21600000,
+            "/Users/demo/svelte-kit",
+            Some("Built SvelteKit form with validation"),
+        ),
         // Rust conversations
-        ("-Users-demo-rust-cli", "a7b8c9d0-e1f2-3456-789a-bcdef0123456", now - 86400000 * 2, "/Users/demo/rust-cli", Some("Improved error handling in Rust code using Result types")),
-        ("-Users-demo-rust-cli", "b8c9d0e1-f2a3-4567-89ab-cdef01234567", now - 86400000 * 2 - 3600000, "/Users/demo/rust-cli", Some("Added clap for CLI argument parsing")),
-        ("-Users-demo-tokio-async", "c9d0e1f2-a3b4-5678-9abc-def012345678", now - 86400000 * 3, "/Users/demo/tokio-async", Some("Implemented async HTTP server with tokio")),
-        ("-Users-demo-tokio-async", "d0e1f2a3-b4c5-6789-abcd-ef0123456789", now - 86400000 * 3 - 7200000, "/Users/demo/tokio-async", Some("Fixed deadlock in tokio spawn_blocking")),
-        ("-Users-demo-serde-json", "e1f2a3b4-c5d6-789a-bcde-f01234567890", now - 86400000 * 4, "/Users/demo/serde-json", Some("Parsed JSON with serde and custom deserializer")),
-        
+        (
+            "-Users-demo-rust-cli",
+            "a7b8c9d0-e1f2-3456-789a-bcdef0123456",
+            now - 86400000 * 2,
+            "/Users/demo/rust-cli",
+            Some("Improved error handling in Rust code using Result types"),
+        ),
+        (
+            "-Users-demo-rust-cli",
+            "b8c9d0e1-f2a3-4567-89ab-cdef01234567",
+            now - 86400000 * 2 - 3600000,
+            "/Users/demo/rust-cli",
+            Some("Added clap for CLI argument parsing"),
+        ),
+        (
+            "-Users-demo-tokio-async",
+            "c9d0e1f2-a3b4-5678-9abc-def012345678",
+            now - 86400000 * 3,
+            "/Users/demo/tokio-async",
+            Some("Implemented async HTTP server with tokio"),
+        ),
+        (
+            "-Users-demo-tokio-async",
+            "d0e1f2a3-b4c5-6789-abcd-ef0123456789",
+            now - 86400000 * 3 - 7200000,
+            "/Users/demo/tokio-async",
+            Some("Fixed deadlock in tokio spawn_blocking"),
+        ),
+        (
+            "-Users-demo-serde-json",
+            "e1f2a3b4-c5d6-789a-bcde-f01234567890",
+            now - 86400000 * 4,
+            "/Users/demo/serde-json",
+            Some("Parsed JSON with serde and custom deserializer"),
+        ),
         // Python conversations
-        ("-Users-demo-fastapi-backend", "f2a3b4c5-d6e7-89ab-cdef-012345678901", now - 86400000, "/Users/demo/fastapi-backend", Some("Created FastAPI endpoint with Pydantic validation")),
-        ("-Users-demo-fastapi-backend", "a3b4c5d6-e7f8-9abc-def0-123456789012", now - 86400000 - 1800000, "/Users/demo/fastapi-backend", Some("Added async database queries with SQLAlchemy")),
-        ("-Users-demo-pandas-analysis", "b4c5d6e7-f8a9-bcde-f012-345678901234", now - 86400000 * 3, "/Users/demo/pandas-analysis", Some("Processed CSV data using pandas for filtering and aggregation")),
-        ("-Users-demo-pandas-analysis", "c5d6e7f8-a9b0-cdef-0123-456789012345", now - 86400000 * 3 - 3600000, "/Users/demo/pandas-analysis", Some("Created pivot table and groupby aggregations")),
-        ("-Users-demo-django-cms", "d6e7f8a9-b0c1-def0-1234-567890123456", now - 86400000 * 5, "/Users/demo/django-cms", Some("Built Django admin interface for content management")),
-        ("-Users-demo-django-cms", "e7f8a9b0-c1d2-ef01-2345-678901234567", now - 86400000 * 5 - 7200000, "/Users/demo/django-cms", Some("Fixed N+1 query problem with select_related")),
-        
+        (
+            "-Users-demo-fastapi-backend",
+            "f2a3b4c5-d6e7-89ab-cdef-012345678901",
+            now - 86400000,
+            "/Users/demo/fastapi-backend",
+            Some("Created FastAPI endpoint with Pydantic validation"),
+        ),
+        (
+            "-Users-demo-fastapi-backend",
+            "a3b4c5d6-e7f8-9abc-def0-123456789012",
+            now - 86400000 - 1800000,
+            "/Users/demo/fastapi-backend",
+            Some("Added async database queries with SQLAlchemy"),
+        ),
+        (
+            "-Users-demo-pandas-analysis",
+            "b4c5d6e7-f8a9-bcde-f012-345678901234",
+            now - 86400000 * 3,
+            "/Users/demo/pandas-analysis",
+            Some("Processed CSV data using pandas for filtering and aggregation"),
+        ),
+        (
+            "-Users-demo-pandas-analysis",
+            "c5d6e7f8-a9b0-cdef-0123-456789012345",
+            now - 86400000 * 3 - 3600000,
+            "/Users/demo/pandas-analysis",
+            Some("Created pivot table and groupby aggregations"),
+        ),
+        (
+            "-Users-demo-django-cms",
+            "d6e7f8a9-b0c1-def0-1234-567890123456",
+            now - 86400000 * 5,
+            "/Users/demo/django-cms",
+            Some("Built Django admin interface for content management"),
+        ),
+        (
+            "-Users-demo-django-cms",
+            "e7f8a9b0-c1d2-ef01-2345-678901234567",
+            now - 86400000 * 5 - 7200000,
+            "/Users/demo/django-cms",
+            Some("Fixed N+1 query problem with select_related"),
+        ),
         // JavaScript/Node conversations
-        ("-Users-demo-node-api", "f8a9b0c1-d2e3-f012-3456-789012345678", now - 86400000 * 2, "/Users/demo/node-api", Some("Implemented API data fetching with comprehensive error handling")),
-        ("-Users-demo-node-api", "a9b0c1d2-e3f4-0123-4567-890123456789", now - 86400000 * 2 - 5400000, "/Users/demo/node-api", Some("Added Express middleware for request logging")),
-        ("-Users-demo-webpack-config", "b0c1d2e3-f4a5-1234-5678-901234567890", now - 86400000 * 6, "/Users/demo/webpack-config", Some("Configured webpack 5 with code splitting")),
-        ("-Users-demo-webpack-config", "c1d2e3f4-a5b6-2345-6789-012345678901", now - 86400000 * 6 - 10800000, "/Users/demo/webpack-config", Some("Fixed 'Module not found' errors in webpack build")),
-        ("-Users-demo-typescript-lib", "d2e3f4a5-b6c7-3456-7890-123456789012", now - 86400000 * 4, "/Users/demo/typescript-lib", Some("Created TypeScript library with proper type exports")),
-        
+        (
+            "-Users-demo-node-api",
+            "f8a9b0c1-d2e3-f012-3456-789012345678",
+            now - 86400000 * 2,
+            "/Users/demo/node-api",
+            Some("Implemented API data fetching with comprehensive error handling"),
+        ),
+        (
+            "-Users-demo-node-api",
+            "a9b0c1d2-e3f4-0123-4567-890123456789",
+            now - 86400000 * 2 - 5400000,
+            "/Users/demo/node-api",
+            Some("Added Express middleware for request logging"),
+        ),
+        (
+            "-Users-demo-webpack-config",
+            "b0c1d2e3-f4a5-1234-5678-901234567890",
+            now - 86400000 * 6,
+            "/Users/demo/webpack-config",
+            Some("Configured webpack 5 with code splitting"),
+        ),
+        (
+            "-Users-demo-webpack-config",
+            "c1d2e3f4-a5b6-2345-6789-012345678901",
+            now - 86400000 * 6 - 10800000,
+            "/Users/demo/webpack-config",
+            Some("Fixed 'Module not found' errors in webpack build"),
+        ),
+        (
+            "-Users-demo-typescript-lib",
+            "d2e3f4a5-b6c7-3456-7890-123456789012",
+            now - 86400000 * 4,
+            "/Users/demo/typescript-lib",
+            Some("Created TypeScript library with proper type exports"),
+        ),
         // Go conversations
-        ("-Users-demo-go-microservice", "e3f4a5b6-c7d8-4567-8901-234567890123", now - 86400000 * 7, "/Users/demo/go-microservice", Some("Built Go microservice with gin router")),
-        ("-Users-demo-go-microservice", "f4a5b6c7-d8e9-5678-9012-345678901234", now - 86400000 * 7 - 14400000, "/Users/demo/go-microservice", Some("Implemented graceful shutdown with context cancellation")),
-        ("-Users-demo-goroutines", "a5b6c7d8-e9f0-6789-0123-456789012345", now - 86400000 * 8, "/Users/demo/goroutines", Some("Fixed race condition in goroutine pool")),
-        
+        (
+            "-Users-demo-go-microservice",
+            "e3f4a5b6-c7d8-4567-8901-234567890123",
+            now - 86400000 * 7,
+            "/Users/demo/go-microservice",
+            Some("Built Go microservice with gin router"),
+        ),
+        (
+            "-Users-demo-go-microservice",
+            "f4a5b6c7-d8e9-5678-9012-345678901234",
+            now - 86400000 * 7 - 14400000,
+            "/Users/demo/go-microservice",
+            Some("Implemented graceful shutdown with context cancellation"),
+        ),
+        (
+            "-Users-demo-goroutines",
+            "a5b6c7d8-e9f0-6789-0123-456789012345",
+            now - 86400000 * 8,
+            "/Users/demo/goroutines",
+            Some("Fixed race condition in goroutine pool"),
+        ),
         // Database/SQL conversations
-        ("-Users-demo-postgres-optimization", "b6c7d8e9-f0a1-7890-1234-567890123456", now - 86400000 * 5, "/Users/demo/postgres-optimization", Some("Optimized SQL queries with indexing strategies")),
-        ("-Users-demo-postgres-optimization", "c7d8e9f0-a1b2-8901-2345-678901234567", now - 86400000 * 5 - 1800000, "/Users/demo/postgres-optimization", Some("Added EXPLAIN ANALYZE to slow query investigation")),
-        ("-Users-demo-redis-cache", "d8e9f0a1-b2c3-9012-3456-789012345678", now - 86400000 * 4, "/Users/demo/redis-cache", Some("Implemented Redis caching layer for API responses")),
-        ("-Users-demo-mongodb-aggregation", "e9f0a1b2-c3d4-0123-4567-890123456789", now - 86400000 * 6, "/Users/demo/mongodb-aggregation", Some("Created MongoDB aggregation pipeline for analytics")),
-        
+        (
+            "-Users-demo-postgres-optimization",
+            "b6c7d8e9-f0a1-7890-1234-567890123456",
+            now - 86400000 * 5,
+            "/Users/demo/postgres-optimization",
+            Some("Optimized SQL queries with indexing strategies"),
+        ),
+        (
+            "-Users-demo-postgres-optimization",
+            "c7d8e9f0-a1b2-8901-2345-678901234567",
+            now - 86400000 * 5 - 1800000,
+            "/Users/demo/postgres-optimization",
+            Some("Added EXPLAIN ANALYZE to slow query investigation"),
+        ),
+        (
+            "-Users-demo-redis-cache",
+            "d8e9f0a1-b2c3-9012-3456-789012345678",
+            now - 86400000 * 4,
+            "/Users/demo/redis-cache",
+            Some("Implemented Redis caching layer for API responses"),
+        ),
+        (
+            "-Users-demo-mongodb-aggregation",
+            "e9f0a1b2-c3d4-0123-4567-890123456789",
+            now - 86400000 * 6,
+            "/Users/demo/mongodb-aggregation",
+            Some("Created MongoDB aggregation pipeline for analytics"),
+        ),
         // DevOps/Infrastructure
-        ("-Users-demo-docker-compose", "f0a1b2c3-d4e5-1234-5678-901234567890", now - 86400000 * 9, "/Users/demo/docker-compose", Some("Set up docker-compose with postgres and redis services")),
-        ("-Users-demo-k8s-deployment", "a1b2c3d4-e5f6-2345-6789-012345678901", now - 86400000 * 10, "/Users/demo/k8s-deployment", Some("Created Kubernetes deployment YAML with health checks")),
-        ("-Users-demo-ci-cd-github", "b2c3d4e5-f6a7-3456-7890-123456789012", now - 86400000 * 11, "/Users/demo/ci-cd-github", Some("Configured GitHub Actions workflow for CI/CD")),
-        ("-Users-demo-terraform-aws", "c3d4e5f6-a7b8-4567-8901-234567890123", now - 86400000 * 12, "/Users/demo/terraform-aws", Some("Provisioned AWS infrastructure with Terraform")),
-        
+        (
+            "-Users-demo-docker-compose",
+            "f0a1b2c3-d4e5-1234-5678-901234567890",
+            now - 86400000 * 9,
+            "/Users/demo/docker-compose",
+            Some("Set up docker-compose with postgres and redis services"),
+        ),
+        (
+            "-Users-demo-k8s-deployment",
+            "a1b2c3d4-e5f6-2345-6789-012345678901",
+            now - 86400000 * 10,
+            "/Users/demo/k8s-deployment",
+            Some("Created Kubernetes deployment YAML with health checks"),
+        ),
+        (
+            "-Users-demo-ci-cd-github",
+            "b2c3d4e5-f6a7-3456-7890-123456789012",
+            now - 86400000 * 11,
+            "/Users/demo/ci-cd-github",
+            Some("Configured GitHub Actions workflow for CI/CD"),
+        ),
+        (
+            "-Users-demo-terraform-aws",
+            "c3d4e5f6-a7b8-4567-8901-234567890123",
+            now - 86400000 * 12,
+            "/Users/demo/terraform-aws",
+            Some("Provisioned AWS infrastructure with Terraform"),
+        ),
         // Mobile
-        ("-Users-demo-react-native", "d4e5f6a7-b8c9-5678-9012-345678901234", now - 86400000 * 13, "/Users/demo/react-native", Some("Built React Native navigation with React Navigation")),
-        ("-Users-demo-swiftui-app", "e5f6a7b8-c9d0-6789-0123-456789012345", now - 86400000 * 14, "/Users/demo/swiftui-app", Some("Created SwiftUI view with Combine for state management")),
-        ("-Users-demo-kotlin-android", "f6a7b8c9-d0e1-7890-1234-567890123456", now - 86400000 * 15, "/Users/demo/kotlin-android", Some("Implemented RecyclerView adapter with DiffUtil")),
-        
+        (
+            "-Users-demo-react-native",
+            "d4e5f6a7-b8c9-5678-9012-345678901234",
+            now - 86400000 * 13,
+            "/Users/demo/react-native",
+            Some("Built React Native navigation with React Navigation"),
+        ),
+        (
+            "-Users-demo-swiftui-app",
+            "e5f6a7b8-c9d0-6789-0123-456789012345",
+            now - 86400000 * 14,
+            "/Users/demo/swiftui-app",
+            Some("Created SwiftUI view with Combine for state management"),
+        ),
+        (
+            "-Users-demo-kotlin-android",
+            "f6a7b8c9-d0e1-7890-1234-567890123456",
+            now - 86400000 * 15,
+            "/Users/demo/kotlin-android",
+            Some("Implemented RecyclerView adapter with DiffUtil"),
+        ),
         // Testing
-        ("-Users-demo-jest-tests", "a7b8c9d0-e1f2-8901-2345-678901234567", now - 86400000 * 16, "/Users/demo/jest-tests", Some("Wrote Jest unit tests with mocking")),
-        ("-Users-demo-pytest-fixtures", "b8c9d0e1-f2a3-9012-3456-789012345678", now - 86400000 * 17, "/Users/demo/pytest-fixtures", Some("Created pytest fixtures for database testing")),
-        ("-Users-demo-rust-tests", "c9d0e1f2-a3b4-0123-4567-890123456789", now - 86400000 * 18, "/Users/demo/rust-tests", Some("Added property-based tests with proptest")),
-        
+        (
+            "-Users-demo-jest-tests",
+            "a7b8c9d0-e1f2-8901-2345-678901234567",
+            now - 86400000 * 16,
+            "/Users/demo/jest-tests",
+            Some("Wrote Jest unit tests with mocking"),
+        ),
+        (
+            "-Users-demo-pytest-fixtures",
+            "b8c9d0e1-f2a3-9012-3456-789012345678",
+            now - 86400000 * 17,
+            "/Users/demo/pytest-fixtures",
+            Some("Created pytest fixtures for database testing"),
+        ),
+        (
+            "-Users-demo-rust-tests",
+            "c9d0e1f2-a3b4-0123-4567-890123456789",
+            now - 86400000 * 18,
+            "/Users/demo/rust-tests",
+            Some("Added property-based tests with proptest"),
+        ),
         // More diverse topics
-        ("-Users-demo-graphql-api", "d0e1f2a3-b4c5-1234-5678-901234567890", now - 86400000 * 19, "/Users/demo/graphql-api", Some("Built GraphQL API with Apollo Server")),
-        ("-Users-demo-websocket-chat", "e1f2a3b4-c5d6-2345-6789-012345678901", now - 86400000 * 20, "/Users/demo/websocket-chat", Some("Implemented WebSocket chat with Socket.io")),
-        ("-Users-demo-elasticsearch", "f2a3b4c5-d6e7-3456-7890-123456789012", now - 86400000 * 21, "/Users/demo/elasticsearch", Some("Set up Elasticsearch indexing with proper mappings")),
-        ("-Users-demo-rabbitmq-worker", "a3b4c5d6-e7f8-4567-8901-234567890123", now - 86400000 * 22, "/Users/demo/rabbitmq-worker", Some("Created RabbitMQ worker with retry logic")),
-        ("-Users-demo-prometheus-metrics", "b4c5d6e7-f8a9-5678-9012-345678901234", now - 86400000 * 23, "/Users/demo/prometheus-metrics", Some("Added Prometheus metrics to Go service")),
-        ("-Users-demo-grafana-dashboard", "c5d6e7f8-a9b0-6789-0123-456789012345", now - 86400000 * 24, "/Users/demo/grafana-dashboard", Some("Created Grafana dashboard for monitoring")),
-        ("-Users-demo-nginx-config", "d6e7f8a9-b0c1-7890-1234-567890123456", now - 86400000 * 25, "/Users/demo/nginx-config", Some("Configured nginx reverse proxy with SSL")),
-        ("-Users-demo-certbot-ssl", "e7f8a9b0-c1d2-8901-2345-678901234567", now - 86400000 * 26, "/Users/demo/certbot-ssl", Some("Set up Let's Encrypt SSL with certbot")),
-        ("-Users-demo-git-hooks", "f8a9b0c1-d2e3-9012-3456-789012345678", now - 86400000 * 27, "/Users/demo/git-hooks", Some("Created pre-commit hooks with husky")),
-        ("-Users-demo-eslint-config", "a9b0c1d2-e3f4-0123-4567-890123456789", now - 86400000 * 28, "/Users/demo/eslint-config", Some("Configured ESLint with TypeScript rules")),
-        ("-Users-demo-prettier-format", "b0c1d2e3-f4a5-1234-5678-901234567890", now - 86400000 * 29, "/Users/demo/prettier-format", Some("Set up Prettier for code formatting")),
+        (
+            "-Users-demo-graphql-api",
+            "d0e1f2a3-b4c5-1234-5678-901234567890",
+            now - 86400000 * 19,
+            "/Users/demo/graphql-api",
+            Some("Built GraphQL API with Apollo Server"),
+        ),
+        (
+            "-Users-demo-websocket-chat",
+            "e1f2a3b4-c5d6-2345-6789-012345678901",
+            now - 86400000 * 20,
+            "/Users/demo/websocket-chat",
+            Some("Implemented WebSocket chat with Socket.io"),
+        ),
+        (
+            "-Users-demo-elasticsearch",
+            "f2a3b4c5-d6e7-3456-7890-123456789012",
+            now - 86400000 * 21,
+            "/Users/demo/elasticsearch",
+            Some("Set up Elasticsearch indexing with proper mappings"),
+        ),
+        (
+            "-Users-demo-rabbitmq-worker",
+            "a3b4c5d6-e7f8-4567-8901-234567890123",
+            now - 86400000 * 22,
+            "/Users/demo/rabbitmq-worker",
+            Some("Created RabbitMQ worker with retry logic"),
+        ),
+        (
+            "-Users-demo-prometheus-metrics",
+            "b4c5d6e7-f8a9-5678-9012-345678901234",
+            now - 86400000 * 23,
+            "/Users/demo/prometheus-metrics",
+            Some("Added Prometheus metrics to Go service"),
+        ),
+        (
+            "-Users-demo-grafana-dashboard",
+            "c5d6e7f8-a9b0-6789-0123-456789012345",
+            now - 86400000 * 24,
+            "/Users/demo/grafana-dashboard",
+            Some("Created Grafana dashboard for monitoring"),
+        ),
+        (
+            "-Users-demo-nginx-config",
+            "d6e7f8a9-b0c1-7890-1234-567890123456",
+            now - 86400000 * 25,
+            "/Users/demo/nginx-config",
+            Some("Configured nginx reverse proxy with SSL"),
+        ),
+        (
+            "-Users-demo-certbot-ssl",
+            "e7f8a9b0-c1d2-8901-2345-678901234567",
+            now - 86400000 * 26,
+            "/Users/demo/certbot-ssl",
+            Some("Set up Let's Encrypt SSL with certbot"),
+        ),
+        (
+            "-Users-demo-git-hooks",
+            "f8a9b0c1-d2e3-9012-3456-789012345678",
+            now - 86400000 * 27,
+            "/Users/demo/git-hooks",
+            Some("Created pre-commit hooks with husky"),
+        ),
+        (
+            "-Users-demo-eslint-config",
+            "a9b0c1d2-e3f4-0123-4567-890123456789",
+            now - 86400000 * 28,
+            "/Users/demo/eslint-config",
+            Some("Configured ESLint with TypeScript rules"),
+        ),
+        (
+            "-Users-demo-prettier-format",
+            "b0c1d2e3-f4a5-1234-5678-901234567890",
+            now - 86400000 * 29,
+            "/Users/demo/prettier-format",
+            Some("Set up Prettier for code formatting"),
+        ),
     ];
-    
+
     // Generate conversations
     for (proj_dir, id, timestamp, cwd, summary) in conversations {
         let proj_path = projects_dir.join(proj_dir);
         fs::create_dir_all(&proj_path)?;
         let file_path = proj_path.join(format!("{}.jsonl", id));
         let mut file = fs::File::create(&file_path)?;
-        
+
         // Generate humorous user messages based on project type
         let (user_msg, assistant_msg) = match proj_dir {
             s if s.contains("react") => (
@@ -2953,14 +3273,23 @@ fn setup_demo_data() -> Result<(TempDir, PathBuf)> {
                 "Let me help you debug this. Can you share the error message and stack trace?"
             ),
         };
-        
-        writeln!(file, r#"{{"type":"user","message":{{"role":"user","content":"{}"}},"timestamp":{},"cwd":"{}"}}"#, user_msg, timestamp, cwd)?;
-        writeln!(file, r#"{{"type":"assistant","message":{{"role":"assistant","content":[{{"type":"text","text":"{}"}}]}},"timestamp":{}}}"#, assistant_msg, timestamp + 2000)?;
+
+        writeln!(
+            file,
+            r#"{{"type":"user","message":{{"role":"user","content":"{}"}},"timestamp":{},"cwd":"{}"}}"#,
+            user_msg, timestamp, cwd
+        )?;
+        writeln!(
+            file,
+            r#"{{"type":"assistant","message":{{"role":"assistant","content":[{{"type":"text","text":"{}"}}]}},"timestamp":{}}}"#,
+            assistant_msg,
+            timestamp + 2000
+        )?;
         if let Some(s) = summary {
             writeln!(file, r#"{{"type":"summary","summary":"{}"}}"#, s)?;
         }
     }
-    
+
     Ok((temp_dir, projects_dir))
 }
 
@@ -2981,7 +3310,7 @@ fn main() -> Result<()> {
     }
 
     // Handle --demo flag: create demo data in temp directory
-    let (_demo_temp_dir, demo_projects_override): (Option<TempDir>, Option<PathBuf>) = 
+    let (_demo_temp_dir, demo_projects_override): (Option<TempDir>, Option<PathBuf>) =
         if args.iter().any(|a| a == "--demo") {
             let (temp_dir, demo_path) = setup_demo_data()?;
             // Store temp_dir to keep it alive for the duration of the program
@@ -4040,26 +4369,22 @@ fn spawn_first_msg_loader() -> (Sender<FirstMsgRequest>, Receiver<FirstMsgResult
         let history = AgentHistory::new();
         while let Ok(req) = req_rx.recv() {
             let file_path = PathBuf::from(&req.file_path);
-            let result = match history.get_messages_for(
-                req.harness,
-                req.is_mission,
-                &req.id,
-                &file_path,
-            ) {
-                Ok(messages) => {
-                    let first_msg = first_nonempty_text(&messages);
-                    FirstMsgResult {
-                        id: req.id,
-                        first_msg,
-                        messages,
+            let result =
+                match history.get_messages_for(req.harness, req.is_mission, &req.id, &file_path) {
+                    Ok(messages) => {
+                        let first_msg = first_nonempty_text(&messages);
+                        FirstMsgResult {
+                            id: req.id,
+                            first_msg,
+                            messages,
+                        }
                     }
-                }
-                Err(_) => FirstMsgResult {
-                    id: req.id,
-                    first_msg: None,
-                    messages: Vec::new(),
-                },
-            };
+                    Err(_) => FirstMsgResult {
+                        id: req.id,
+                        first_msg: None,
+                        messages: Vec::new(),
+                    },
+                };
             if res_tx.send(result).is_err() {
                 break;
             }
@@ -4343,8 +4668,7 @@ fn spawn_full_refresh(app: &mut App) {
             SortKey::LastMsg => {
                 for r in rows.iter_mut() {
                     if r.last_msg_ms.is_none() {
-                        r.last_msg_ms =
-                            ChatReader::latest_message_time_ms(&r.file_path);
+                        r.last_msg_ms = ChatReader::latest_message_time_ms(&r.file_path);
                     }
                 }
                 if desc {

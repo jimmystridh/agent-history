@@ -2,8 +2,8 @@ mod commands;
 mod models;
 mod output;
 
-use anyhow::Result;
 use agent_history_lib::{AgentHistory, Harness};
+use anyhow::Result;
 use clap::{Parser, Subcommand};
 
 use commands::{archive, duplicate, list, rename, repath, search, show, unarchive};
@@ -11,7 +11,9 @@ use output::{Formattable, OutputFormat};
 
 #[derive(Parser)]
 #[command(name = "ah")]
-#[command(about = "Agent History - CLI for browsing agent coding session history (Claude Code, Codex, Droid, OpenCode)")]
+#[command(
+    about = "Agent History - CLI for browsing agent coding session history (Claude Code, Codex, Droid, OpenCode)"
+)]
 #[command(version)]
 struct Cli {
     /// Output format

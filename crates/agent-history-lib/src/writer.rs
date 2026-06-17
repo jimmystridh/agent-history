@@ -233,10 +233,7 @@ pub fn duplicate_session(file: &Path, original_summary: Option<&str>) -> Result<
     }
 
     let new_id = generate_uuid();
-    let extension = file
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or("jsonl");
+    let extension = file.extension().and_then(|s| s.to_str()).unwrap_or("jsonl");
     let parent = file.parent().unwrap_or_else(|| Path::new("."));
     let new_path = parent.join(format!("{}.{}", new_id, extension));
 

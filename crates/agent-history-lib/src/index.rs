@@ -148,7 +148,5 @@ pub fn update_custom_title(session_file: &Path, new_title: &str) -> Result<()> {
 }
 
 pub fn index_path_for_session(session_file: &Path) -> Option<PathBuf> {
-    session_file
-        .parent()
-        .map(|p| p.join("sessions-index.json"))
+    session_file.parent().map(|p| p.join("sessions-index.json"))
 }

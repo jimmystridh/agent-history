@@ -1,13 +1,18 @@
 # AGENTS.md
 
-Guidelines for AI agents working on `cc-history-rs`, a TUI for exploring Claude Code session history.
+Guidelines for AI agents working on `agent-history`, a TUI for exploring agent coding session history across multiple harnesses.
 
 ## Project Overview
 
-- **Purpose**: Terminal User Interface for browsing local Claude Code sessions from `~/.claude/projects/**/<sessionId>.jsonl`
+- **Purpose**: Terminal User Interface (and CLI) for browsing local agent coding sessions from multiple harnesses in a unified view
+- **Supported harnesses**:
+  - **Claude Code** — `~/.claude/projects/**/<sessionId>.jsonl`
+  - **OpenAI Codex CLI** — `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`
+  - **Factory Droid** — `~/.factory/sessions/<encoded-path>/*.jsonl` and `~/.factory/missions/<uuid>/`
+  - **OpenCode** — `~/.local/share/opencode/opencode.db` (SQLite)
 - **Language**: Rust (Edition 2021)
-- **Binary name**: `cc-history` (different from package name `cc-history-rs`)
-- **Architecture**: Single-binary TUI with async background workers for sorting, searching, and file watching
+- **Binary names**: `agent-history` (TUI), `ah` (CLI)
+- **Architecture**: Single-binary TUI with async background workers for sorting, searching, and file watching; a library crate (`agent-history-lib`) provides per-harness readers and a unified `AgentHistory` aggregator
 
 ## Build Commands
 
@@ -219,14 +224,25 @@ mod tests {
 | `chrono` | Date/time handling |
 | `notify` | Filesystem watching |
 | `syntect` | Syntax highlighting |
+| `rusqlite` | OpenCode SQLite reader |
 | `tempfile` | Test utilities (dev-dependency) |
 
 ## Project Layout
 
 ```
 src/
-  main.rs          # TUI app, keybindings, rendering (~4000 lines)
-  chat_reader.rs   # JSONL parsing, conversation discovery (~800 lines)
+  main.rs                          # TUI app, keybindings, rendering (~4600 lines)
+crates/agent-history-lib/src/
+  reader.rs    # Claude Code JSONL reader + shared ConversationMeta/Message
+  codex.rs     # OpenAI Codex CLI reader (~/.codex/sessions)
+  factory.rs   # Factory Droid reader (sessions + missions)
+  opencode.rs  # OpenCode SQLite reader
+  unified.rs   # AgentHistory aggregator across all harnesses
+  harness.rs   # Harness enum (Claude/Codex/Droid/Opencode)
+  paths.rs     # Path encoding / archive helpers
+  index.rs     # Claude session-index cache
+  writer.rs    # Claude archive/rename/duplicate/repath operations
+crates/agent-history-cli/src/      # `ah` CLI (list/show/search + Claude-only mutations)
 .github/
   workflows/ci.yml # CI/CD pipeline
   release.yml      # Release notes config

@@ -64,7 +64,7 @@ impl AgentHistory {
     /// List sessions from all harnesses, optionally filtered to one harness.
     pub fn list_sessions(&self, filter: Option<Harness>) -> Vec<ConversationMeta> {
         let mut out = Vec::new();
-        let want = |h: Harness| filter.map_or(true, |f| f == h);
+        let want = |h: Harness| filter.is_none_or(|f| f == h);
 
         if want(Harness::Claude) {
             if let Ok(list) = self.claude.list_conversations() {
@@ -172,7 +172,12 @@ impl AgentHistory {
             return None;
         }
         let reader = ChatReader::with_projects_dir(archive_dir);
-        reader.list_conversations().ok()?.into_iter().find(|c| c.id == id).map(|c| c.file)
+        reader
+            .list_conversations()
+            .ok()?
+            .into_iter()
+            .find(|c| c.id == id)
+            .map(|c| c.file)
     }
 }
 

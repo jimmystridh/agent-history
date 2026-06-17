@@ -29,9 +29,7 @@ impl CodexReader {
 
     /// Create a reader rooted at an explicit directory (used for tests/overrides).
     pub fn with_root(dir: PathBuf) -> Self {
-        Self {
-            sessions_root: dir,
-        }
+        Self { sessions_root: dir }
     }
 
     pub fn sessions_root(&self) -> &Path {
@@ -66,7 +64,10 @@ impl CodexReader {
             let mut line_count = 0usize;
 
             if let Ok(file) = File::open(path) {
-                for line_str in BufReader::new(file).lines().map_while(std::result::Result::ok) {
+                for line_str in BufReader::new(file)
+                    .lines()
+                    .map_while(std::result::Result::ok)
+                {
                     line_count += 1;
                     // Listing only needs the head of the file (session_meta + first user msg).
                     if line_count > 50 {
@@ -90,10 +91,7 @@ impl CodexReader {
                                     .to_string();
                             }
                             if cwd.is_none() {
-                                cwd = p
-                                    .get("cwd")
-                                    .and_then(|x| x.as_str())
-                                    .map(|s| s.to_string());
+                                cwd = p.get("cwd").and_then(|x| x.as_str()).map(|s| s.to_string());
                             }
                             if created_at.is_none() {
                                 created_at = p
@@ -260,14 +258,8 @@ impl CodexReader {
                 }
                 ("response_item", "function_call") => {
                     if let Some(p) = payload {
-                        let name = p
-                            .get("name")
-                            .and_then(|x| x.as_str())
-                            .unwrap_or("tool");
-                        let args = p
-                            .get("arguments")
-                            .and_then(|x| x.as_str())
-                            .unwrap_or("");
+                        let name = p.get("name").and_then(|x| x.as_str()).unwrap_or("tool");
+                        let args = p.get("arguments").and_then(|x| x.as_str()).unwrap_or("");
                         let mut pretty = format!("▶ Tool: {}\n", name);
                         if let Ok(parsed) = serde_json::from_str::<Value>(args) {
                             if let Some(cmd) = parsed.get("command").and_then(|x| x.as_array()) {
@@ -282,9 +274,7 @@ impl CodexReader {
                                     ));
                                 }
                             }
-                            if let Some(workdir) =
-                                parsed.get("workdir").and_then(|x| x.as_str())
-                            {
+                            if let Some(workdir) = parsed.get("workdir").and_then(|x| x.as_str()) {
                                 pretty.push_str(&format!("Workdir: {}\n", workdir));
                             }
                         }
@@ -296,10 +286,7 @@ impl CodexReader {
                 }
                 ("response_item", "function_call_output") => {
                     if let Some(p) = payload {
-                        let output = p
-                            .get("output")
-                            .and_then(|x| x.as_str())
-                            .unwrap_or("");
+                        let output = p.get("output").and_then(|x| x.as_str()).unwrap_or("");
                         let text = if let Ok(parsed) = serde_json::from_str::<Value>(output) {
                             parsed
                                 .get("output")

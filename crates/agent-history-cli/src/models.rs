@@ -1,5 +1,5 @@
-use anyhow::Result;
 use agent_history_lib::{short_path, Harness};
+use anyhow::Result;
 use serde::Serialize;
 
 use crate::output::Formattable;
@@ -107,7 +107,11 @@ impl Formattable for ConversationOutput {
             .map(|p| short_path(p))
             .unwrap_or_else(|| "(no path)".into());
 
-        out.push_str(&format!("# [{}] Conversation: {}\n\n", self.harness.badge(), self.id));
+        out.push_str(&format!(
+            "# [{}] Conversation: {}\n\n",
+            self.harness.badge(),
+            self.id
+        ));
         out.push_str(&format!("**Harness:** {}\n", self.harness.label()));
         out.push_str(&format!("**Path:** {}\n", path_display));
 
@@ -179,7 +183,13 @@ impl Formattable for SearchOutput {
                 .map(|b| format!(" ({})", b))
                 .unwrap_or_default();
 
-            out.push_str(&format!("## [{}] {}{}{}\n\n", result.harness.badge(), result.id, archived_marker, branch_marker));
+            out.push_str(&format!(
+                "## [{}] {}{}{}\n\n",
+                result.harness.badge(),
+                result.id,
+                archived_marker,
+                branch_marker
+            ));
             out.push_str(&format!("**Harness:** {}\n", result.harness.label()));
             out.push_str(&format!("**Path:** {}\n", path_display));
 

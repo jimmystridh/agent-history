@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Multi-harness support: unified history across Claude Code, OpenAI Codex CLI,
+  Factory Droid (sessions + missions), and OpenCode (SQLite)
+- `Harness` enum and per-harness readers (`CodexReader`, `FactoryReader`,
+  `OpenCodeReader`) in `agent-history-lib`
+- `AgentHistory` aggregator with `list_sessions(filter)` and dispatching
+  `get_messages_for` across harnesses
+- TUI harness filter: press `H` to cycle All → Claude → Codex → Droid → OpenCode
+- Colored harness badge column (CC/CX/DR/OC) in the session list
+- Droid missions rendered as a synthetic transcript (brief + progress log)
+- CLI `--harness`/`-H` flag on `ah list`/`show`/`search`
+- `rusqlite` dependency for the OpenCode SQLite reader
+- Listing reads only the first ~50 lines of each JSONL file for faster startup
+
+### Changed
+- Renamed packages/binaries: `cc-history-rs` → `agent-history` (TUI),
+  `cch` → `ah` (CLI); library crate `cc-history-lib` → `agent-history-lib`
+- Config directory moved to `~/.config/agent-history/`
+- `ConversationMeta` gained `harness`, `is_mission`, and `updated_at` fields
+- Archive/rename/duplicate/repath operations are now Claude Code-only (guarded)
+
 ## [1.0.4] - 2025-09-15
 
 ### Added

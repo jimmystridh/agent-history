@@ -1,5 +1,5 @@
-use anyhow::Result;
 use agent_history_lib::{AgentHistory, ConversationMeta, Harness, SessionIndexCache};
+use anyhow::Result;
 use clap::Args;
 
 use crate::models::{ConversationItem, ConversationListOutput};
@@ -11,7 +11,11 @@ pub struct ListArgs {
     pub archived: bool,
 }
 
-fn enrich(conv: &ConversationMeta, cache: &mut SessionIndexCache, archived: bool) -> ConversationItem {
+fn enrich(
+    conv: &ConversationMeta,
+    cache: &mut SessionIndexCache,
+    archived: bool,
+) -> ConversationItem {
     let index_entry = cache.find_entry_for_session(&conv.file);
 
     ConversationItem {
@@ -19,9 +23,10 @@ fn enrich(conv: &ConversationMeta, cache: &mut SessionIndexCache, archived: bool
         harness: conv.harness,
         path: conv.path.clone(),
         summary: conv.summary.clone(),
-        custom_title: conv.custom_title.clone().or_else(|| {
-            index_entry.as_ref().and_then(|e| e.custom_title.clone())
-        }),
+        custom_title: conv
+            .custom_title
+            .clone()
+            .or_else(|| index_entry.as_ref().and_then(|e| e.custom_title.clone())),
         first_prompt: index_entry.as_ref().and_then(|e| e.first_prompt.clone()),
         git_branch: index_entry.as_ref().and_then(|e| e.git_branch.clone()),
         created_at: conv.created_at,

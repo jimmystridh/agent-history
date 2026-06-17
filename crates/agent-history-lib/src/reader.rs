@@ -199,21 +199,21 @@ pub fn line_timestamp(v: &Value) -> Option<i64> {
         "time",
         "date",
     ];
-    let top = KEYS.iter().filter_map(|k| v.get(*k)).filter_map(parse_epoch);
+    let top = KEYS
+        .iter()
+        .filter_map(|k| v.get(*k))
+        .filter_map(parse_epoch);
     let nested = v
         .get("message")
-        .and_then(|m| {
-            Some(
-                KEYS.iter()
-                    .filter_map(|k| m.get(*k))
-                    .filter_map(parse_epoch),
-            )
+        .map(|m| {
+            KEYS.iter()
+                .filter_map(|k| m.get(*k))
+                .filter_map(parse_epoch)
         })
         .into_iter()
         .flatten();
     top.chain(nested).max()
 }
-
 fn home_dir() -> Option<PathBuf> {
     HOME_DIR.clone()
 }
@@ -279,71 +279,78 @@ impl ChatReader {
                 if id.starts_with("agent-") {
                     continue;
                 }
-                let (summary, custom_title, cwd, created_at, has_conversation_data) = if let Ok(file) = File::open(path) {
-                    let reader = BufReader::new(file);
-                    let mut summary: Option<String> = None;
-                    let mut custom_title: Option<String> = None;
-                    let mut cwd = None;
-                    let mut created_at = None;
-                    let mut has_conversation_data = false;
-                    let mut line_count = 0usize;
+                let (summary, custom_title, cwd, created_at, has_conversation_data) =
+                    if let Ok(file) = File::open(path) {
+                        let reader = BufReader::new(file);
+                        let mut summary: Option<String> = None;
+                        let mut custom_title: Option<String> = None;
+                        let mut cwd = None;
+                        let mut created_at = None;
+                        let mut has_conversation_data = false;
+                        let mut line_count = 0usize;
 
-                    for line_str in reader.lines().map_while(std::result::Result::ok) {
-                        line_count += 1;
-                        // Listing only needs the head of the file; full previews
-                        // are loaded lazily by the first-message worker.
-                        if line_count > 50 {
-                            break;
-                        }
-                        if let Ok(v) = serde_json::from_str::<Value>(&line_str) {
-                            if v.get("message").is_some()
-                                || v.get("role").is_some()
-                                || v.get("content").is_some()
-                                || v.get("toolUseResult").is_some()
-                            {
-                                has_conversation_data = true;
+                        for line_str in reader.lines().map_while(std::result::Result::ok) {
+                            line_count += 1;
+                            // Listing only needs the head of the file; full previews
+                            // are loaded lazily by the first-message worker.
+                            if line_count > 50 {
+                                break;
                             }
-                            if let Some(t) = v.get("type").and_then(|x| x.as_str()) {
-                                if t == "summary" && summary.is_none() {
-                                    summary = v
-                                        .get("summary")
-                                        .and_then(|x| x.as_str())
-                                        .map(|s| s.to_string());
-                                }
-                                if t == "custom-title" {
-                                    custom_title = v
-                                        .get("customTitle")
-                                        .and_then(|x| x.as_str())
-                                        .map(|s| s.to_string());
-                                }
-                                if matches!(
-                                    t,
-                                    "user"
-                                        | "assistant"
-                                        | "message_start"
-                                        | "message_stop"
-                                        | "content_block_start"
-                                        | "content_block_delta"
-                                ) {
+                            if let Ok(v) = serde_json::from_str::<Value>(&line_str) {
+                                if v.get("message").is_some()
+                                    || v.get("role").is_some()
+                                    || v.get("content").is_some()
+                                    || v.get("toolUseResult").is_some()
+                                {
                                     has_conversation_data = true;
                                 }
-                            }
-
-                            if cwd.is_none() || created_at.is_none() {
-                                let (maybe_cwd, maybe_created) = extract_metadata_fields(&v);
-                                if cwd.is_none() {
-                                    cwd = maybe_cwd;
+                                if let Some(t) = v.get("type").and_then(|x| x.as_str()) {
+                                    if t == "summary" && summary.is_none() {
+                                        summary = v
+                                            .get("summary")
+                                            .and_then(|x| x.as_str())
+                                            .map(|s| s.to_string());
+                                    }
+                                    if t == "custom-title" {
+                                        custom_title = v
+                                            .get("customTitle")
+                                            .and_then(|x| x.as_str())
+                                            .map(|s| s.to_string());
+                                    }
+                                    if matches!(
+                                        t,
+                                        "user"
+                                            | "assistant"
+                                            | "message_start"
+                                            | "message_stop"
+                                            | "content_block_start"
+                                            | "content_block_delta"
+                                    ) {
+                                        has_conversation_data = true;
+                                    }
                                 }
-                                if created_at.is_none() {
-                                    created_at = maybe_created;
+
+                                if cwd.is_none() || created_at.is_none() {
+                                    let (maybe_cwd, maybe_created) = extract_metadata_fields(&v);
+                                    if cwd.is_none() {
+                                        cwd = maybe_cwd;
+                                    }
+                                    if created_at.is_none() {
+                                        created_at = maybe_created;
+                                    }
                                 }
                             }
                         }
-                    }
-                    (summary, custom_title, cwd, created_at, has_conversation_data)
-                } else {
-                    (None, None, None, None, false)
-                };
+                        (
+                            summary,
+                            custom_title,
+                            cwd,
+                            created_at,
+                            has_conversation_data,
+                        )
+                    } else {
+                        (None, None, None, None, false)
+                    };
 
                 // Ignore empty/corrupt stub files that don't contain conversation content.
                 if !has_conversation_data

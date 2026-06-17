@@ -67,7 +67,15 @@ impl OpenCodeReader {
             let time_updated: i64 = row.get(4)?;
             let time_archived: Option<i64> = row.get(5)?;
             let agent: Option<String> = row.get(6)?;
-            Ok((id, title, directory, time_created, time_updated, time_archived, agent))
+            Ok((
+                id,
+                title,
+                directory,
+                time_created,
+                time_updated,
+                time_archived,
+                agent,
+            ))
         })?;
         for row in rows {
             let (id, title, directory, time_created, time_updated, time_archived, agent) = row?;
@@ -119,9 +127,8 @@ impl OpenCodeReader {
                 Ok((id, title, directory, time_created))
             },
         );
-        let (sid, title, directory, time_created) = meta_row.map_err(|_| {
-            HistoryError::SessionNotFound(PathBuf::from(id))
-        })?;
+        let (sid, title, directory, time_created) =
+            meta_row.map_err(|_| HistoryError::SessionNotFound(PathBuf::from(id)))?;
         let summary = if title.trim().is_empty() {
             None
         } else {
@@ -184,22 +191,22 @@ impl Default for OpenCodeReader {
 }
 
 fn load_parts_for_message(conn: &Connection, message_id: &str) -> Vec<Value> {
-    let mut stmt = match conn.prepare(
-        "SELECT data FROM part WHERE message_id = ?1 ORDER BY time_created, id",
-    ) {
+    let mut stmt = match conn
+        .prepare("SELECT data FROM part WHERE message_id = ?1 ORDER BY time_created, id")
+    {
         Ok(s) => s,
         Err(_) => return vec![],
     };
     stmt.query_map(rusqlite::params![message_id], |row| {
-            let data: String = row.get(0)?;
-            let val: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
-            Ok(val)
-        })
-        .ok()
-        .into_iter()
-        .flatten()
-        .filter_map(std::result::Result::ok)
-        .collect()
+        let data: String = row.get(0)?;
+        let val: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
+        Ok(val)
+    })
+    .ok()
+    .into_iter()
+    .flatten()
+    .filter_map(std::result::Result::ok)
+    .collect()
 }
 
 fn render_parts(parts: &[Value], role: &str) -> String {

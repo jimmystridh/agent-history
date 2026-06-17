@@ -1,5 +1,5 @@
-use anyhow::Result;
 use agent_history_lib::{AgentHistory, Harness};
+use anyhow::Result;
 use clap::Args;
 
 use crate::models::{ConversationOutput, MessageItem};
@@ -27,7 +27,11 @@ pub fn execute(
                     let archive_dir =
                         agent_history_lib::archive_root_dir(history.claude_projects_dir());
                     let reader = agent_history_lib::ChatReader::with_projects_dir(archive_dir);
-                    reader.list_conversations().ok()?.into_iter().find(|c| c.id == args.id)
+                    reader
+                        .list_conversations()
+                        .ok()?
+                        .into_iter()
+                        .find(|c| c.id == args.id)
                 })
             } else {
                 None
@@ -35,12 +39,8 @@ pub fn execute(
         })
         .ok_or_else(|| anyhow::anyhow!("Session not found: {}", args.id))?;
 
-    let (_, messages) = history.get_meta_and_messages(
-        meta.harness,
-        meta.is_mission,
-        &meta.id,
-        &meta.file,
-    )?;
+    let (_, messages) =
+        history.get_meta_and_messages(meta.harness, meta.is_mission, &meta.id, &meta.file)?;
 
     Ok(ConversationOutput {
         id: meta.id,

@@ -21,35 +21,35 @@ jobs:
           # Linux builds (using musl for static linking via cross)
           - os: ubuntu-latest
             target: x86_64-unknown-linux-musl
-            artifact_name: cc-history
-            asset_name: cc-history-linux-amd64
+            artifact_name: agent-history
+            asset_name: agent-history-linux-amd64
             use_cross: true
           - os: ubuntu-latest
             target: aarch64-unknown-linux-musl
-            artifact_name: cc-history
-            asset_name: cc-history-linux-arm64
+            artifact_name: agent-history
+            asset_name: agent-history-linux-arm64
             use_cross: true
           # Windows builds
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-            artifact_name: cc-history.exe
-            asset_name: cc-history-windows-amd64
+            artifact_name: agent-history.exe
+            asset_name: agent-history-windows-amd64
             use_cross: false
           - os: windows-latest
             target: aarch64-pc-windows-msvc
-            artifact_name: cc-history.exe
-            asset_name: cc-history-windows-arm64
+            artifact_name: agent-history.exe
+            asset_name: agent-history-windows-arm64
             use_cross: false
           # macOS builds
           - os: macos-latest
             target: x86_64-apple-darwin
-            artifact_name: cc-history
-            asset_name: cc-history-macos-amd64
+            artifact_name: agent-history
+            asset_name: agent-history-macos-amd64
             use_cross: false
           - os: macos-latest
             target: aarch64-apple-darwin
-            artifact_name: cc-history
-            asset_name: cc-history-macos-arm64
+            artifact_name: agent-history
+            asset_name: agent-history-macos-arm64
             use_cross: false
 
     steps:

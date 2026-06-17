@@ -1,5 +1,5 @@
-use anyhow::Result;
 use agent_history_lib::{AgentHistory, ConversationMeta, Harness, SessionIndexCache};
+use anyhow::Result;
 use clap::Args;
 
 use crate::models::{SearchOutput, SearchResultItem};
@@ -22,9 +22,10 @@ fn search_conversation(
     archived: bool,
 ) -> Option<SearchResultItem> {
     let index_entry = cache.find_entry_for_session(&conv.file);
-    let custom_title = conv.custom_title.clone().or_else(|| {
-        index_entry.as_ref().and_then(|e| e.custom_title.clone())
-    });
+    let custom_title = conv
+        .custom_title
+        .clone()
+        .or_else(|| index_entry.as_ref().and_then(|e| e.custom_title.clone()));
     let first_prompt = index_entry.as_ref().and_then(|e| e.first_prompt.clone());
     let git_branch = index_entry.as_ref().and_then(|e| e.git_branch.clone());
 
@@ -53,7 +54,9 @@ fn search_conversation(
     }
 
     if match_context.is_none() {
-        if let Ok(msgs) = history.get_messages_for(conv.harness, conv.is_mission, &conv.id, &conv.file) {
+        if let Ok(msgs) =
+            history.get_messages_for(conv.harness, conv.is_mission, &conv.id, &conv.file)
+        {
             for msg in &msgs {
                 if msg.content.to_lowercase().contains(query_lower) {
                     match_context = Some(truncate_around_match(&msg.content, query_lower, 80));

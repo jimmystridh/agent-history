@@ -79,7 +79,10 @@ impl FactoryReader {
             let mut line_count = 0usize;
 
             if let Ok(file) = fs::File::open(path) {
-                for line_str in BufReader::new(file).lines().map_while(std::result::Result::ok) {
+                for line_str in BufReader::new(file)
+                    .lines()
+                    .map_while(std::result::Result::ok)
+                {
                     line_count += 1;
                     // Listing only needs metadata from the head of the file;
                     // full previews are loaded lazily by the first-message worker.
@@ -101,10 +104,7 @@ impl FactoryReader {
                                 .to_string();
                         }
                         if cwd.is_none() {
-                            cwd = v
-                                .get("cwd")
-                                .and_then(|x| x.as_str())
-                                .map(|s| s.to_string());
+                            cwd = v.get("cwd").and_then(|x| x.as_str()).map(|s| s.to_string());
                         }
                         if title.is_none() {
                             title = v
@@ -130,7 +130,9 @@ impl FactoryReader {
                                     .map(|arr| {
                                         arr.iter()
                                             .filter_map(|p| {
-                                                p.get("text").and_then(|x| x.as_str()).map(String::from)
+                                                p.get("text")
+                                                    .and_then(|x| x.as_str())
+                                                    .map(String::from)
                                             })
                                             .collect::<Vec<_>>()
                                             .join("\n")
@@ -216,7 +218,10 @@ impl FactoryReader {
                 file: path.clone(),
                 summary,
                 custom_title,
-                updated_at: state.as_ref().and_then(|s| s.updated_at.as_deref()).and_then(parse_rfc3339_ms),
+                updated_at: state
+                    .as_ref()
+                    .and_then(|s| s.updated_at.as_deref())
+                    .and_then(parse_rfc3339_ms),
                 is_mission: true,
             });
         }
@@ -283,7 +288,10 @@ impl FactoryReader {
         let log_path = path.join("progress_log.jsonl");
         if log_path.exists() {
             if let Ok(file) = fs::File::open(&log_path) {
-                for line in BufReader::new(file).lines().map_while(std::result::Result::ok) {
+                for line in BufReader::new(file)
+                    .lines()
+                    .map_while(std::result::Result::ok)
+                {
                     let v: Value = match serde_json::from_str(&line) {
                         Ok(v) => v,
                         Err(_) => continue,
@@ -303,7 +311,10 @@ impl FactoryReader {
             file: path.to_path_buf(),
             summary,
             custom_title: None,
-            updated_at: state.as_ref().and_then(|s| s.updated_at.as_deref()).and_then(parse_rfc3339_ms),
+            updated_at: state
+                .as_ref()
+                .and_then(|s| s.updated_at.as_deref())
+                .and_then(parse_rfc3339_ms),
             is_mission: true,
         };
         Ok((meta, msgs))
@@ -376,7 +387,10 @@ fn read_working_directory_txt(dir: &Path) -> Option<String> {
 fn read_mission_progress_title(dir: &Path) -> Option<String> {
     let path = dir.join("progress_log.jsonl");
     let file = fs::File::open(&path).ok()?;
-    for line in BufReader::new(file).lines().map_while(std::result::Result::ok) {
+    for line in BufReader::new(file)
+        .lines()
+        .map_while(std::result::Result::ok)
+    {
         let v: Value = match serde_json::from_str(&line) {
             Ok(v) => v,
             Err(_) => continue,
@@ -410,7 +424,10 @@ fn read_mission_md_summary(dir: &Path) -> Option<String> {
 
 fn read_session_title(path: &Path) -> Option<String> {
     let file = fs::File::open(path).ok()?;
-    for line in BufReader::new(file).lines().map_while(std::result::Result::ok) {
+    for line in BufReader::new(file)
+        .lines()
+        .map_while(std::result::Result::ok)
+    {
         let v: Value = match serde_json::from_str(&line) {
             Ok(v) => v,
             Err(_) => continue,
@@ -427,10 +444,6 @@ fn read_session_title(path: &Path) -> Option<String> {
 
 fn progress_event_to_message(v: &Value) -> Option<Message> {
     let t = v.get("type").and_then(|x| x.as_str())?;
-    let ts = v
-        .get("timestamp")
-        .and_then(|x| x.as_str())
-        .unwrap_or("");
     match t {
         "mission_accepted" => {
             let title = v.get("title").and_then(|x| x.as_str()).unwrap_or("");
@@ -466,10 +479,7 @@ fn progress_event_to_message(v: &Value) -> Option<Message> {
         }
         "worker_completed" => {
             let feature = v.get("featureId").and_then(|x| x.as_str()).unwrap_or("");
-            let state = v
-                .get("successState")
-                .and_then(|x| x.as_str())
-                .unwrap_or("");
+            let state = v.get("successState").and_then(|x| x.as_str()).unwrap_or("");
             Some(Message {
                 role: "tool".into(),
                 content: format!("✅ Worker completed: {} ({})", feature, state),
@@ -506,10 +516,7 @@ fn progress_event_to_message(v: &Value) -> Option<Message> {
             })
         }
         _ => {
-            let detail = v
-                .get("message")
-                .and_then(|x| x.as_str())
-                .unwrap_or("");
+            let detail = v.get("message").and_then(|x| x.as_str()).unwrap_or("");
             if detail.is_empty() {
                 None
             } else {
@@ -520,13 +527,6 @@ fn progress_event_to_message(v: &Value) -> Option<Message> {
             }
         }
     }
-    .map(|m| {
-        if !ts.is_empty() {
-            // Keep content focused; timestamp omitted from dense rows.
-            let _ = ts;
-        }
-        m
-    })
 }
 
 fn parse_rfc3339_ms(s: &str) -> Option<i64> {
@@ -609,7 +609,11 @@ mod tests {
             r#"{"missionId":"mis_1","state":"completed","workingDirectory":"/tmp/proj","createdAt":"2026-04-22T08:38:49.342Z","updatedAt":"2026-04-22T22:50:14.357Z"}"#,
         )
         .unwrap();
-        fs::write(mission_dir.join("mission.md"), "# Do the thing\n\nImplement feature X").unwrap();
+        fs::write(
+            mission_dir.join("mission.md"),
+            "# Do the thing\n\nImplement feature X",
+        )
+        .unwrap();
         let mut log = fs::File::create(mission_dir.join("progress_log.jsonl")).unwrap();
         writeln!(
             log,
