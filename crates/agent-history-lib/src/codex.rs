@@ -328,17 +328,8 @@ impl CodexReader {
                     // Already captured via response_item message; skip to avoid duplicates.
                 }
                 ("event_msg", "agent_message") => {
-                    if let Some(p) = payload {
-                        if let Some(text) = p.get("message").and_then(|x| x.as_str()) {
-                            if !text.trim().is_empty() {
-                                msgs.push(Message {
-                                    role: "assistant".into(),
-                                    content: text.to_string(),
-                                    model: None,
-                                });
-                            }
-                        }
-                    }
+                    // Already captured via response_item message (which also carries the
+                    // model); skip to avoid duplicate assistant entries labelled "Agent".
                 }
                 _ => {}
             }
