@@ -1,5 +1,5 @@
 use anyhow::Result;
-use cc_history_lib::{archive_root_dir, ChatReader, ConversationMeta, SessionIndexCache};
+use agent_history_lib::{archive_root_dir, ChatReader, ConversationMeta, SessionIndexCache};
 use clap::Args;
 
 use crate::models::{ConversationItem, ConversationListOutput};

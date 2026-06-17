@@ -1,5 +1,5 @@
 use anyhow::{anyhow, Context, Result};
-use cc_history_lib::{
+use agent_history_lib::{
     archive_root_dir, archive_session, duplicate_session,
     rename_session as lib_rename_session, repath_session as lib_repath_session,
     sort_conversations_by_earliest, unarchive_session, ChatReader, Message,
@@ -1173,7 +1173,7 @@ fn render_list(f: &mut ratatui::Frame, area: Rect, app: &App) {
             sorting_indicator,
             watch_indicator,
             grouped_indicator,
-            cc_history_lib::short_path(fp)
+            agent_history_lib::short_path(fp)
         )
     } else {
         format!(
@@ -1244,7 +1244,7 @@ fn render_list(f: &mut ratatui::Frame, area: Rect, app: &App) {
                     let expanded = app.expanded_paths.contains(path);
                     let arrow = if expanded { "▼" } else { "▶" };
                     let date = format_time(*newest_date_ms);
-                    let cwd_raw = cc_history_lib::short_path(path);
+                    let cwd_raw = agent_history_lib::short_path(path);
                     let count_str = format!(" ({})", count);
                     // Reserve space for arrow and count in path column
                     let path_content = format!("{} {}{}", arrow, cwd_raw, count_str);
@@ -1277,7 +1277,7 @@ fn render_list(f: &mut ratatui::Frame, area: Rect, app: &App) {
                 }
                 DisplayRow::Conversation(r) => {
                     let date = format_time(row_time_ms(r, app.sort_key));
-                    let cwd_raw = cc_history_lib::short_path(&r.path);
+                    let cwd_raw = agent_history_lib::short_path(&r.path);
                     // Indent conversations under groups
                     let cwd_display = if app.grouped_mode {
                         format!("  {}", cwd_raw)
@@ -2717,23 +2717,23 @@ fn print_shell_init(shell: &str) {
     let binary_name = std::env::current_exe()
         .ok()
         .and_then(|p| p.file_name().map(|s| s.to_string_lossy().to_string()))
-        .unwrap_or_else(|| "cc-history".to_string());
+        .unwrap_or_else(|| "agent-history".to_string());
 
     match shell {
         "zsh" | "bash" => {
             // Use a function that wraps the real binary
             // The binary writes to a temp file when it wants to change directory
             println!(
-                r#"# cc-history shell integration
+                r#"# agent-history shell integration
 # Add this to your ~/.{shell}rc:
-#   eval "$(cc-history init {shell})"
+#   eval "$(agent-history init {shell})"
 
-cc-history() {{
-    local cd_file="/tmp/cc-history-cd.$$"
+agent-history() {{
+    local cd_file="/tmp/agent-history-cd.$$"
     local exit_code
 
     # Run the real binary with the CD file path
-    __CC_HISTORY_CD_FILE__="$cd_file" command {binary} "$@"
+    __AGENT_HISTORY_CD_FILE__="$cd_file" command {binary} "$@"
     exit_code=$?
 
     # Check if the binary wrote a directory to cd to
@@ -2753,13 +2753,13 @@ cc-history() {{
         }
         "fish" => {
             println!(
-                r#"# cc-history shell integration for fish
+                r#"# agent-history shell integration for fish
 # Add this to your ~/.config/fish/config.fish:
-#   cc-history init fish | source
+#   agent-history init fish | source
 
-function cc-history
-    set -l cd_file "/tmp/cc-history-cd.$fish_pid"
-    set -lx __CC_HISTORY_CD_FILE__ "$cd_file"
+function agent-history
+    set -l cd_file "/tmp/agent-history-cd.$fish_pid"
+    set -lx __AGENT_HISTORY_CD_FILE__ "$cd_file"
 
     command {binary} $argv
     set -l exit_code $status
@@ -2790,7 +2790,7 @@ end"#,
 
 fn setup_demo_data() -> Result<(TempDir, PathBuf)> {
     let temp_dir = tempfile::Builder::new()
-        .prefix("cc-history-demo-")
+        .prefix("agent-history-demo-")
         .tempdir()
         .context("Failed to create temp directory for demo data")?;
     
@@ -2963,7 +2963,7 @@ fn main() -> Result<()> {
             print_shell_init(shell);
             return Ok(());
         } else {
-            eprintln!("Usage: cc-history init <shell>");
+            eprintln!("Usage: agent-history init <shell>");
             eprintln!("Supported shells: zsh, bash, fish");
             std::process::exit(1);
         }
@@ -3264,7 +3264,7 @@ fn main() -> Result<()> {
                         // This allows the parent shell to cd to the session's directory
                         if !session_path.is_empty() && std::path::Path::new(&session_path).exists()
                         {
-                            if let Ok(cd_file) = std::env::var("__CC_HISTORY_CD_FILE__") {
+                            if let Ok(cd_file) = std::env::var("__AGENT_HISTORY_CD_FILE__") {
                                 let _ = std::fs::write(&cd_file, &session_path);
                             }
                         }
@@ -4437,9 +4437,9 @@ fn spawn_initial_fs_watcher(projects: &Path) -> Option<Receiver<Vec<PathBuf>>> {
     None
 }
 
-// Config directory: ~/.config/cc-history
+// Config directory: ~/.config/agent-history
 fn config_dir() -> Option<PathBuf> {
-    dirs::home_dir().map(|h| h.join(".config").join("cc-history"))
+    dirs::home_dir().map(|h| h.join(".config").join("agent-history"))
 }
 
 fn load_watcher_pref() -> bool {

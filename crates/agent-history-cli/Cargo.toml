@@ -1,16 +1,16 @@
 [package]
-name = "cc-history-cli"
+name = "agent-history-cli"
 version = "0.1.0"
 edition = "2021"
-description = "CLI tool for managing Claude Code conversation history"
+description = "CLI tool for managing agent coding session history"
 license = "MIT"
 
 [[bin]]
-name = "cch"
+name = "ah"
 path = "src/main.rs"
 
 [dependencies]
-cc-history-lib = { path = "../cc-history-lib" }
+agent-history-lib = { path = "../agent-history-lib" }
 clap = { version = "4.5", features = ["derive"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

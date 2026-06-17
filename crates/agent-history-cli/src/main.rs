@@ -3,7 +3,7 @@ mod models;
 mod output;
 
 use anyhow::Result;
-use cc_history_lib::ChatReader;
+use agent_history_lib::ChatReader;
 use clap::{Parser, Subcommand};
 
 use commands::{archive, duplicate, list, rename, repath, search, show, unarchive};

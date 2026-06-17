@@ -1,5 +1,5 @@
 use anyhow::Result;
-use cc_history_lib::short_path;
+use agent_history_lib::short_path;
 use serde::Serialize;
 
 use crate::output::Formattable;

@@ -1,19 +1,19 @@
 use anyhow::Result;
-use cc_history_lib::{archive_root_dir, rename_session, update_custom_title, ChatReader};
+use agent_history_lib::{archive_root_dir, repath_session, ChatReader};
 use clap::Args;
 
 use crate::models::ActionOutput;
 
 #[derive(Debug, Args)]
-pub struct RenameArgs {
-    /// Session ID to rename
+pub struct RepathArgs {
+    /// Session ID to repath
     pub id: String,
 
-    /// New title/name for the session
-    pub name: String,
+    /// New project path
+    pub path: String,
 }
 
-pub fn execute(reader: &ChatReader, args: &RenameArgs) -> Result<ActionOutput> {
+pub fn execute(reader: &ChatReader, args: &RepathArgs) -> Result<ActionOutput> {
     let (meta, _) = match reader.get_messages_by_id(&args.id) {
         Ok(r) => r,
         Err(_) => {
@@ -27,14 +27,10 @@ pub fn execute(reader: &ChatReader, args: &RenameArgs) -> Result<ActionOutput> {
         }
     };
 
-    let result = rename_session(&meta.file, &args.name)?;
-
-    if let Err(e) = update_custom_title(&meta.file, &args.name) {
-        eprintln!("Warning: Could not update sessions-index.json: {}", e);
-    }
+    let result = repath_session(&meta.file, &args.path, reader.projects_dir())?;
 
     Ok(ActionOutput {
-        action: "Renamed".into(),
+        action: "Repathed".into(),
         id: args.id.clone(),
         original_path: result.original_path.display().to_string(),
         new_path: result.new_path.display().to_string(),

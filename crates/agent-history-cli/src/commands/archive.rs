@@ -1,5 +1,5 @@
 use anyhow::Result;
-use cc_history_lib::{archive_session, ChatReader};
+use agent_history_lib::{archive_session, ChatReader};
 use clap::Args;
 
 use crate::models::ActionOutput;

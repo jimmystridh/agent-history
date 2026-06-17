@@ -1,20 +1,20 @@
 [workspace]
-members = ["crates/cc-history-lib", "crates/cc-history-cli"]
+members = ["crates/agent-history-lib", "crates/agent-history-cli"]
 
 [workspace.package]
 edition = "2021"
 
 [package]
-name = "cc-history-rs"
-version = "1.0.4"
+name = "agent-history"
+version = "0.1.0"
 edition = "2021"
 
 [[bin]]
-name = "cc-history"
+name = "agent-history"
 path = "src/main.rs"
 
 [dependencies]
-cc-history-lib = { path = "crates/cc-history-lib" }
+agent-history-lib = { path = "crates/agent-history-lib" }
 ratatui = { version = "0.26", default-features = false, features = ["crossterm"] }
 crossterm = "0.27"
 serde = { version = "1.0", features = ["derive"] }
@@ -32,5 +32,6 @@ notify = "6"
 similar = "2.4"
 syntect = { version = "5.3", default-features = false, features = ["default-syntaxes", "default-themes", "regex-onig"] }
 tempfile = "3.12"
+rusqlite = { version = "0.31", features = ["bundled"] }
 
 [dev-dependencies]

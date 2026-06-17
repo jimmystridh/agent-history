@@ -1,4 +1,4 @@
-//! cc-history-lib - Library for reading and managing Claude Code conversation history
+//! agent-history-lib - Library for reading and managing Claude Code conversation history
 //!
 //! This library provides core functionality for working with the `.claude` folder
 //! where Claude Code stores conversation history.
@@ -6,7 +6,7 @@
 //! # Example
 //!
 //! ```no_run
-//! use cc_history_lib::{ChatReader, archive_session};
+//! use agent_history_lib::{ChatReader, archive_session};
 //!
 //! let reader = ChatReader::new();
 //! let conversations = reader.list_conversations().unwrap();
