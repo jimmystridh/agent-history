@@ -9,17 +9,25 @@ use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
 use crate::error::{HistoryError, Result};
+use crate::harness::Harness;
 
 static HOME_DIR: Lazy<Option<PathBuf>> = Lazy::new(dirs::home_dir);
 
 #[derive(Debug, Clone)]
 pub struct ConversationMeta {
     pub id: String,
+    pub harness: Harness,
     pub path: Option<String>,
     pub created_at: Option<i64>,
+    /// Last-known updated time (last message time). Populated eagerly for
+    /// SQLite/directory-backed harnesses; `None` for JSONL harnesses where it
+    /// is computed lazily by scanning the file.
+    pub updated_at: Option<i64>,
     pub file: PathBuf,
     pub summary: Option<String>,
     pub custom_title: Option<String>,
+    /// True for Factory Droid missions (directory-based entries).
+    pub is_mission: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -178,6 +186,34 @@ fn extract_metadata_fields(val: &Value) -> (Option<String>, Option<i64>) {
     (cwd, created_at)
 }
 
+/// Extract the most representative timestamp from a JSONL line.
+/// Checks the top-level object first, then the nested `message` object,
+/// so it works across Claude Code, Codex, and Droid session formats.
+pub fn line_timestamp(v: &Value) -> Option<i64> {
+    const KEYS: [&str; 7] = [
+        "createdAt",
+        "created_at",
+        "created",
+        "timestamp",
+        "ts",
+        "time",
+        "date",
+    ];
+    let top = KEYS.iter().filter_map(|k| v.get(*k)).filter_map(parse_epoch);
+    let nested = v
+        .get("message")
+        .and_then(|m| {
+            Some(
+                KEYS.iter()
+                    .filter_map(|k| m.get(*k))
+                    .filter_map(parse_epoch),
+            )
+        })
+        .into_iter()
+        .flatten();
+    top.chain(nested).max()
+}
+
 fn home_dir() -> Option<PathBuf> {
     HOME_DIR.clone()
 }
@@ -313,11 +349,14 @@ impl ChatReader {
                 }
                 list.push(ConversationMeta {
                     id,
+                    harness: Harness::Claude,
                     path: cwd,
                     created_at,
                     file: path.to_path_buf(),
                     summary,
                     custom_title,
+                    updated_at: None,
+                    is_mission: false,
                 });
             }
         }
@@ -695,11 +734,14 @@ impl ChatReader {
         }
         let meta = ConversationMeta {
             id,
+            harness: Harness::Claude,
             path: meta_cwd,
             created_at: meta_created_at,
             file: path.to_path_buf(),
             summary,
             custom_title,
+            updated_at: None,
+            is_mission: false,
         };
         Ok((meta, msgs))
     }
@@ -709,20 +751,7 @@ impl ChatReader {
         let mut best: Option<i64> = None;
         for line in BufReader::new(f).lines().map_while(std::result::Result::ok) {
             let v: Value = serde_json::from_str(&line).ok()?;
-            let m = v.get("message").cloned().unwrap_or(v);
-            let t = [
-                "createdAt",
-                "created_at",
-                "created",
-                "timestamp",
-                "ts",
-                "time",
-                "date",
-            ]
-            .iter()
-            .filter_map(|k| m.get(*k))
-            .filter_map(parse_epoch)
-            .min();
+            let t = line_timestamp(&v);
             if let Some(ti) = t {
                 best = Some(match best {
                     Some(b) if b < ti => b,
@@ -739,20 +768,7 @@ impl ChatReader {
         let mut best: Option<i64> = None;
         for line in BufReader::new(f).lines().map_while(std::result::Result::ok) {
             let v: Value = serde_json::from_str(&line).ok()?;
-            let m = v.get("message").cloned().unwrap_or(v);
-            let t = [
-                "createdAt",
-                "created_at",
-                "created",
-                "timestamp",
-                "ts",
-                "time",
-                "date",
-            ]
-            .iter()
-            .filter_map(|k| m.get(*k))
-            .filter_map(parse_epoch)
-            .max();
+            let t = line_timestamp(&v);
             if let Some(ti) = t {
                 best = Some(match best {
                     Some(b) if b > ti => b,

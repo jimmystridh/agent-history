@@ -1,35 +1,45 @@
-//! agent-history-lib - Library for reading and managing Claude Code conversation history
+//! agent-history-lib - Library for reading agent coding session history.
 //!
-//! This library provides core functionality for working with the `.claude` folder
-//! where Claude Code stores conversation history.
+//! Supports Claude Code (`~/.claude`), OpenAI Codex CLI (`~/.codex`),
+//! Factory Droid (`~/.factory`), and OpenCode (`~/.local/share/opencode`).
 //!
 //! # Example
 //!
 //! ```no_run
-//! use agent_history_lib::{ChatReader, archive_session};
+//! use agent_history_lib::{AgentHistory, Harness};
 //!
-//! let reader = ChatReader::new();
-//! let conversations = reader.list_conversations().unwrap();
+//! let history = AgentHistory::new();
+//! let sessions = history.list_sessions(None);
 //!
-//! for conv in &conversations {
-//!     println!("{}: {:?}", conv.id, conv.summary);
+//! for session in &sessions {
+//!     println!("[{}] {}: {:?}", session.harness, session.id, session.summary);
 //! }
 //! ```
 
+pub mod codex;
 pub mod error;
+pub mod factory;
+pub mod harness;
 pub mod index;
+pub mod opencode;
 pub mod paths;
 pub mod reader;
+pub mod unified;
 pub mod writer;
 
+pub use codex::CodexReader;
 pub use error::{HistoryError, Result};
+pub use factory::FactoryReader;
+pub use harness::Harness;
 pub use index::{
     index_path_for_session, update_custom_title, SessionIndex, SessionIndexCache, SessionIndexEntry,
 };
+pub use opencode::OpenCodeReader;
 pub use paths::{archive_root_dir, compute_relative_path, encode_path_to_dir_name};
 pub use reader::{
     short_path, sort_conversations_by_earliest, ChatReader, ConversationMeta, Message,
 };
+pub use unified::AgentHistory;
 pub use writer::{
     archive_session, duplicate_session, generate_uuid, rename_session, repath_session,
     unarchive_session, SessionAction,
