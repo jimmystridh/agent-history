@@ -86,6 +86,8 @@ fn truncate_str(s: &str, max_len: usize) -> String {
 pub struct MessageItem {
     pub role: String,
     pub content: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -123,12 +125,12 @@ impl Formattable for ConversationOutput {
 
         for msg in &self.messages {
             let role_header = match msg.role.as_str() {
-                "user" => "## User",
-                "assistant" => "## Assistant",
-                "tool" => "## Tool",
-                other => &format!("## {}", other),
+                "user" => "## User".to_string(),
+                "assistant" => format!("## {}", msg.model.as_deref().unwrap_or("Agent")),
+                "tool" => "## Tool".to_string(),
+                other => format!("## {}", other),
             };
-            out.push_str(role_header);
+            out.push_str(&role_header);
             out.push_str("\n\n");
             out.push_str(&msg.content);
             out.push_str("\n\n");

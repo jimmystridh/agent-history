@@ -52,6 +52,7 @@ pub fn execute(
             .map(|m| MessageItem {
                 role: m.role,
                 content: m.content,
+                model: m.model,
             })
             .collect(),
     })

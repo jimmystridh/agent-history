@@ -231,7 +231,7 @@ impl FactoryReader {
     /// Parse a Droid session file. Reuses the Claude Code block parser since
     /// Droid sessions share the same `message.content` block schema.
     pub fn parse_session_file(path: &Path) -> Result<(ConversationMeta, Vec<Message>)> {
-        let (mut meta, msgs) = ChatReader::parse_conversation_file(path)?;
+        let (mut meta, mut msgs) = ChatReader::parse_conversation_file(path)?;
         meta.harness = Harness::Droid;
         // Prefer the session_start title when available.
         if let Some(title) = read_session_title(path) {
@@ -239,6 +239,15 @@ impl FactoryReader {
             if !preview.is_empty() {
                 meta.summary = Some(preview);
                 meta.custom_title = Some(title);
+            }
+        }
+        // Factory sessions store the model in a sibling settings.json; fill it
+        // into assistant messages that did not carry one inline.
+        if let Some(model) = read_session_model(path) {
+            for m in msgs.iter_mut() {
+                if m.model.is_none() && m.role == "assistant" {
+                    m.model = Some(model.clone());
+                }
             }
         }
         Ok((meta, msgs))
@@ -279,6 +288,7 @@ impl FactoryReader {
                     msgs.push(Message {
                         role: "user".into(),
                         content: format!("🚀 Mission Brief\n\n{}", trimmed),
+                        model: None,
                     });
                 }
             }
@@ -442,6 +452,19 @@ fn read_session_title(path: &Path) -> Option<String> {
     None
 }
 
+/// Read the model from a Factory session's sibling `<id>.settings.json` file.
+fn read_session_model(session_jsonl: &Path) -> Option<String> {
+    let stem = session_jsonl.file_stem()?.to_str()?;
+    let settings = session_jsonl
+        .parent()?
+        .join(format!("{}.settings.json", stem));
+    let text = fs::read_to_string(&settings).ok()?;
+    let v: Value = serde_json::from_str(&text).ok()?;
+    v.get("model")
+        .and_then(|x| x.as_str())
+        .map(|s| s.to_string())
+}
+
 fn progress_event_to_message(v: &Value) -> Option<Message> {
     let t = v.get("type").and_then(|x| x.as_str())?;
     match t {
@@ -450,6 +473,7 @@ fn progress_event_to_message(v: &Value) -> Option<Message> {
             Some(Message {
                 role: "user".into(),
                 content: format!("✅ Mission accepted: {}", title),
+                model: None,
             })
         }
         "mission_run_started" | "mission_resumed" => {
@@ -457,17 +481,20 @@ fn progress_event_to_message(v: &Value) -> Option<Message> {
             Some(Message {
                 role: "assistant".into(),
                 content: format!("▶ {}", msg),
+                model: None,
             })
         }
         "mission_paused" => Some(Message {
             role: "assistant".into(),
             content: "⏸ Mission paused".into(),
+            model: None,
         }),
         "worker_selected_feature" => {
             let feature = v.get("featureId").and_then(|x| x.as_str()).unwrap_or("");
             Some(Message {
                 role: "tool".into(),
                 content: format!("🎯 Selected feature: {}", feature),
+                model: None,
             })
         }
         "worker_started" => {
@@ -475,6 +502,7 @@ fn progress_event_to_message(v: &Value) -> Option<Message> {
             Some(Message {
                 role: "tool".into(),
                 content: format!("🚧 Worker started: {}", feature),
+                model: None,
             })
         }
         "worker_completed" => {
@@ -483,6 +511,7 @@ fn progress_event_to_message(v: &Value) -> Option<Message> {
             Some(Message {
                 role: "tool".into(),
                 content: format!("✅ Worker completed: {} ({})", feature, state),
+                model: None,
             })
         }
         "worker_failed" => {
@@ -491,11 +520,13 @@ fn progress_event_to_message(v: &Value) -> Option<Message> {
             Some(Message {
                 role: "tool".into(),
                 content: format!("❌ Worker failed: {} — {}", feature, reason),
+                model: None,
             })
         }
         "worker_paused" => Some(Message {
             role: "tool".into(),
             content: "⏸ Worker paused".into(),
+            model: None,
         }),
         "handoff_items_dismissed" => {
             let count = v
@@ -506,6 +537,7 @@ fn progress_event_to_message(v: &Value) -> Option<Message> {
             Some(Message {
                 role: "tool".into(),
                 content: format!("🗂 {} handoff item(s) dismissed", count),
+                model: None,
             })
         }
         "milestone_validation_triggered" => {
@@ -513,6 +545,7 @@ fn progress_event_to_message(v: &Value) -> Option<Message> {
             Some(Message {
                 role: "tool".into(),
                 content: format!("🔬 Validation triggered: {}", milestone),
+                model: None,
             })
         }
         _ => {
@@ -523,6 +556,7 @@ fn progress_event_to_message(v: &Value) -> Option<Message> {
                 Some(Message {
                     role: "tool".into(),
                     content: format!("{}: {}", t, detail),
+                    model: None,
                 })
             }
         }

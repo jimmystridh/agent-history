@@ -34,6 +34,23 @@ pub struct ConversationMeta {
 pub struct Message {
     pub role: String,
     pub content: String,
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
+impl Message {
+    pub fn new(role: impl Into<String>, content: impl Into<String>) -> Self {
+        Self {
+            role: role.into(),
+            content: content.into(),
+            model: None,
+        }
+    }
+
+    pub fn with_model(mut self, model: impl Into<String>) -> Self {
+        self.model = Some(model.into());
+        self
+    }
 }
 
 fn parse_epoch(v: &Value) -> Option<i64> {
@@ -428,6 +445,7 @@ impl ChatReader {
                 msgs.push(Message {
                     role: normalize_role(&role),
                     content: stream_buf.trim().to_string(),
+                    model: None,
                 });
                 stream_buf.clear();
                 *stream_role = None;
@@ -437,6 +455,7 @@ impl ChatReader {
         let mut stream_role: Option<String> = None;
         let mut stream_buf = String::new();
         let mut streaming = false;
+        let mut current_model: Option<String> = None;
 
         for line in BufReader::new(f).lines() {
             let line = line?;
@@ -507,6 +526,11 @@ impl ChatReader {
 
                 let mval = v.get("message").cloned().unwrap_or(v.clone());
                 let role = extract_role(&mval).unwrap_or_else(|| "assistant".into());
+                if let Some(m) = mval.get("model").and_then(|x| x.as_str()) {
+                    if !m.is_empty() {
+                        current_model = Some(m.to_string());
+                    }
+                }
 
                 if let Some(arr) = mval.get("content").and_then(|x| x.as_array()) {
                     let mut pushed_any = false;
@@ -579,6 +603,7 @@ impl ChatReader {
                                         msgs.push(Message {
                                             role: "assistant".into(),
                                             content: pretty,
+                                            model: None,
                                         });
                                         pushed_any = true;
                                     }
@@ -598,6 +623,7 @@ impl ChatReader {
                                         msgs.push(Message {
                                             role: "tool".into(),
                                             content: pretty,
+                                            model: None,
                                         });
                                         pushed_any = true;
                                     }
@@ -608,6 +634,7 @@ impl ChatReader {
                                             msgs.push(Message {
                                                 role: normalize_role(&role),
                                                 content: txt.to_string(),
+                                                model: current_model.clone(),
                                             });
                                             pushed_any = true;
                                         }
@@ -619,6 +646,7 @@ impl ChatReader {
                                 msgs.push(Message {
                                     role: normalize_role(&role),
                                     content: s.to_string(),
+                                    model: current_model.clone(),
                                 });
                                 pushed_any = true;
                             }
@@ -648,6 +676,7 @@ impl ChatReader {
                             msgs.push(Message {
                                 role: "tool".into(),
                                 content: pretty,
+                                model: None,
                             });
                             pushed_any = true;
                         }
@@ -658,6 +687,7 @@ impl ChatReader {
                             msgs.push(Message {
                                 role: normalize_role(&role),
                                 content,
+                                model: current_model.clone(),
                             });
                         }
                     }
@@ -686,6 +716,7 @@ impl ChatReader {
                             msgs.push(Message {
                                 role: "tool".into(),
                                 content: pretty,
+                                model: None,
                             });
                         }
                     }
@@ -694,6 +725,7 @@ impl ChatReader {
                         msgs.push(Message {
                             role: normalize_role(&role),
                             content,
+                            model: current_model.clone(),
                         });
                     }
                 }

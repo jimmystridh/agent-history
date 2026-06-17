@@ -701,10 +701,11 @@ fn lines_for_message(
             "Tool Result:",
         )
     } else {
+        let speaker = msg.model.as_deref().unwrap_or("Agent");
         (
             Span::styled("◂ ", Style::default().fg(theme::INFO)),
             Span::styled(
-                "Claude",
+                speaker.to_string(),
                 Style::default()
                     .fg(theme::INFO)
                     .add_modifier(Modifier::BOLD),
@@ -712,6 +713,7 @@ fn lines_for_message(
             "Assistant:",
         )
     };
+
     out.push(Line::from(vec![
         prefix.clone(),
         title.clone(),
@@ -2347,7 +2349,11 @@ fn export_html(title: &str, cwd: &str, msgs: &[Message]) -> Result<std::path::Pa
                 escaped
             ));
         } else {
-            let role_title = if m.role == "user" { "You" } else { "Assistant" };
+            let role_title = if m.role == "user" {
+                "You".to_string()
+            } else {
+                m.model.clone().unwrap_or_else(|| "Agent".to_string())
+            };
             let rendered = md_to_html(&m.content);
             body.push_str(&format!(
                 "<section class=\"msg {}\"><h2>{}</h2><div class=\"content\">{}</div></section>",
@@ -4979,10 +4985,12 @@ mod tests {
             Message {
                 role: "user".into(),
                 content: "Warmup".into(),
+                model: None,
             },
             Message {
                 role: "assistant".into(),
                 content: "Final assistant summary".into(),
+                model: None,
             },
         ];
         let preview = first_nonempty_text(&msgs).expect("preview");

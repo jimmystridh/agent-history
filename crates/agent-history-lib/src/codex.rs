@@ -166,6 +166,7 @@ impl CodexReader {
         let mut id = String::new();
         let mut cwd: Option<String> = None;
         let mut created_at: Option<i64> = None;
+        let mut current_model: Option<String> = None;
 
         for line in BufReader::new(f).lines() {
             let line = line?;
@@ -193,6 +194,16 @@ impl CodexReader {
                             .get("timestamp")
                             .and_then(|x| x.as_str())
                             .and_then(parse_rfc3339_ms);
+                    }
+                }
+            }
+            if t == "turn_context" {
+                if let Some(m) = payload
+                    .and_then(|p| p.get("model"))
+                    .and_then(|x| x.as_str())
+                {
+                    if !m.is_empty() {
+                        current_model = Some(m.to_string());
                     }
                 }
             }
@@ -226,9 +237,15 @@ impl CodexReader {
                                 .collect();
                             let text = parts.join("\n");
                             if !text.trim().is_empty() {
+                                let model = if role == "assistant" {
+                                    current_model.clone()
+                                } else {
+                                    None
+                                };
                                 msgs.push(Message {
                                     role: role.into(),
                                     content: text,
+                                    model,
                                 });
                             }
                         }
@@ -252,6 +269,7 @@ impl CodexReader {
                             msgs.push(Message {
                                 role: "assistant".into(),
                                 content: format!("💭 {}", summary),
+                                model: current_model.clone(),
                             });
                         }
                     }
@@ -281,6 +299,7 @@ impl CodexReader {
                         msgs.push(Message {
                             role: "assistant".into(),
                             content: pretty,
+                            model: current_model.clone(),
                         });
                     }
                 }
@@ -300,6 +319,7 @@ impl CodexReader {
                             msgs.push(Message {
                                 role: "tool".into(),
                                 content: format!("◀ Tool Result\n\n````\n{}\n````\n", text),
+                                model: None,
                             });
                         }
                     }
@@ -314,6 +334,7 @@ impl CodexReader {
                                 msgs.push(Message {
                                     role: "assistant".into(),
                                     content: text.to_string(),
+                                    model: None,
                                 });
                             }
                         }

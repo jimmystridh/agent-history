@@ -155,12 +155,24 @@ impl OpenCodeReader {
                 .get("role")
                 .and_then(|x| x.as_str())
                 .unwrap_or("assistant");
+            let model = mdata
+                .get("modelID")
+                .and_then(|x| x.as_str())
+                .map(|s| s.to_string())
+                .or_else(|| {
+                    mdata
+                        .get("model")
+                        .and_then(|m| m.get("modelID"))
+                        .and_then(|x| x.as_str())
+                        .map(|s| s.to_string())
+                });
             let parts = load_parts_for_message(&conn, mid);
             let content = render_parts(&parts, role);
             if !content.trim().is_empty() {
                 msgs.push(Message {
                     role: normalize_role(role),
                     content,
+                    model,
                 });
             }
         }
