@@ -63,9 +63,15 @@ impl CodexReader {
             let mut first_user: Option<String> = None;
             let mut git_branch: Option<String> = None;
             let mut has_data = false;
+            let mut line_count = 0usize;
 
             if let Ok(file) = File::open(path) {
                 for line_str in BufReader::new(file).lines().map_while(std::result::Result::ok) {
+                    line_count += 1;
+                    // Listing only needs the head of the file (session_meta + first user msg).
+                    if line_count > 50 {
+                        break;
+                    }
                     let v: Value = match serde_json::from_str(&line_str) {
                         Ok(v) => v,
                         Err(_) => continue,

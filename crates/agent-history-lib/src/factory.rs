@@ -76,9 +76,16 @@ impl FactoryReader {
             let mut created_at: Option<i64> = None;
             let mut first_user: Option<String> = None;
             let mut has_data = false;
+            let mut line_count = 0usize;
 
             if let Ok(file) = fs::File::open(path) {
                 for line_str in BufReader::new(file).lines().map_while(std::result::Result::ok) {
+                    line_count += 1;
+                    // Listing only needs metadata from the head of the file;
+                    // full previews are loaded lazily by the first-message worker.
+                    if line_count > 50 {
+                        break;
+                    }
                     let v: Value = match serde_json::from_str(&line_str) {
                         Ok(v) => v,
                         Err(_) => continue,

@@ -2,7 +2,7 @@ use anyhow::{anyhow, Context, Result};
 use agent_history_lib::{
     archive_root_dir, archive_session, duplicate_session,
     rename_session as lib_rename_session, repath_session as lib_repath_session,
-    sort_conversations_by_earliest, unarchive_session, ChatReader, Message,
+    sort_conversations_by_earliest, unarchive_session, AgentHistory, ChatReader, Harness, Message,
 };
 use crossterm::event::{
     self, Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -100,6 +100,8 @@ mod theme {
 #[derive(Clone)]
 struct RowItem {
     id: String,
+    harness: Harness,
+    is_mission: bool,
     date_ms: i64,
     path: String,
     first_msg: String,
@@ -128,6 +130,8 @@ struct ArchivedAction {
 struct FirstMsgRequest {
     id: String,
     file_path: String,
+    harness: Harness,
+    is_mission: bool,
 }
 
 struct FirstMsgResult {
@@ -137,10 +141,11 @@ struct FirstMsgResult {
 }
 
 struct App {
-    reader: ChatReader,
+    history: AgentHistory,
     projects_dir: PathBuf,
     base_projects_dir: PathBuf, // original ~/.claude/projects
     viewing_archive: bool,
+    harness_filter: Option<Harness>,
     all_rows: Vec<RowItem>,
     rows: Vec<RowItem>,
     messages_cache: HashMap<String, Vec<Message>>,
@@ -228,109 +233,20 @@ fn row_time_ms(row: &RowItem, sort_key: SortKey) -> i64 {
 
 impl App {
     fn new_with_projects(projects_dir: PathBuf) -> Result<Self> {
-        let reader = ChatReader::with_projects_dir(projects_dir.clone());
-        let mut convos = reader.list_conversations()?;
-        let (first_msg_tx, first_msg_rx) = spawn_first_msg_loader(projects_dir.clone());
+        let history = AgentHistory::with_claude_projects_dir(projects_dir.clone());
+        let harness_filter_pref = load_harness_filter_pref();
+        let convos = history.list_sessions(harness_filter_pref);
+        let (first_msg_tx, first_msg_rx) = spawn_first_msg_loader();
         let mut first_msg_rx_opt = Some(first_msg_rx);
         let watch_pref = load_watcher_pref();
         let (sort_key_pref, sort_desc_pref) = load_sort_prefs();
         let filter_pref = load_filter_pref();
         let claude_command_pref = load_claude_command_pref();
         let quit_after_launch_pref = load_quit_after_launch_pref();
-        if convos.is_empty() {
-            let mut app = Self {
-                reader,
-                projects_dir: projects_dir.clone(),
-                base_projects_dir: projects_dir.clone(),
-                viewing_archive: false,
-                all_rows: vec![],
-                rows: vec![],
-                messages_cache: HashMap::new(),
-                last_archived: None,
-                mode: Mode::List,
-                selected: 0,
-                top: 0,
-                filter_path: None,
-                view_lines: vec![],
-                view_scroll: 0,
-                view_text: vec![],
-                view_show_tools: false,
-                view_expand_tools: false,
-                search_input: false,
-                search_query: String::new(),
-                search_matches: vec![],
-                search_index: 0,
-                sort_key: sort_key_pref,
-                sort_desc: sort_desc_pref,
-                sorting_in_progress: false,
-                sort_rx: None,
-                list_search_input: false,
-                list_search_query: String::new(),
-                list_search_in_progress: false,
-                list_search_rx: None,
-                rename_input: false,
-                rename_query: String::new(),
-                repath_input: false,
-                repath_query: String::new(),
-                updating_in_progress: false,
-                update_rx: None,
-                fs_ping_rx: if watch_pref {
-                    spawn_initial_fs_watcher(&projects_dir)
-                } else {
-                    None
-                },
-                watcher_enabled: watch_pref,
-                last_renamed: None,
-                fs_debounce_until: None,
-                show_info_modal: false,
-                show_help_modal: false,
-                show_settings_modal: false,
-                settings_claude_command: claude_command_pref.clone(),
-                settings_quit_after_launch: quit_after_launch_pref,
-                settings_selected_field: 0,
-                resume_session_request: None,
-                first_msg_tx: Some(first_msg_tx.clone()),
-                first_msg_rx: first_msg_rx_opt.take(),
-                first_msg_pending: HashSet::new(),
-                pending_selected_id: None,
-                pending_selected_index: None,
-                pending_selected_offset: None,
-                grouped_mode: load_grouped_mode_pref(),
-                expanded_paths: HashSet::new(),
-                display_rows: vec![],
-            };
-            if let Some(fp) = filter_pref {
-                app.set_filter(Some(fp));
-            }
-            app.rebuild_display_rows();
-            return Ok(app);
-        }
-        // Avoid expensive full-file scans on startup; sort by metadata timestamp only
-        convos.sort_by_key(|c| c.created_at.unwrap_or(i64::MAX));
 
-        let mut rows = Vec::new();
-        let cache = HashMap::new(); // lazy-load messages on demand to avoid long startup blank screen
-        for c in convos {
-            let date_ms = c.created_at.unwrap_or(0);
-            let path_str = c.path.clone().unwrap_or_default();
-            let summary_preview = c
-                .summary
-                .as_ref()
-                .map(|s| single_line_preview(s, 240))
-                .unwrap_or_default();
-            rows.push(RowItem {
-                id: c.id,
-                date_ms,
-                path: path_str,
-                first_msg: summary_preview,
-                file_path: c.file.display().to_string(),
-                last_msg_ms: None,
-            });
-        }
-        // Default sort: newest on top (created desc)
+        let mut rows: Vec<RowItem> = convos.into_iter().map(meta_to_row).collect();
         rows.sort_by(|a, b| b.date_ms.cmp(&a.date_ms));
 
-        // Optionally set up FS watcher ping channel based on preference
         let ping_rx = if watch_pref {
             spawn_initial_fs_watcher(&projects_dir)
         } else {
@@ -338,13 +254,14 @@ impl App {
         };
 
         let mut app = Self {
-            reader,
+            history,
             projects_dir: projects_dir.clone(),
             base_projects_dir: projects_dir.clone(),
             viewing_archive: false,
+            harness_filter: harness_filter_pref,
             all_rows: rows.clone(),
             rows,
-            messages_cache: cache,
+            messages_cache: HashMap::new(),
             last_archived: None,
             mode: Mode::List,
             selected: 0,
@@ -621,13 +538,14 @@ impl App {
 
     fn toggle_archive_view(&mut self) {
         self.viewing_archive = !self.viewing_archive;
-        let new_dir = if self.viewing_archive {
-            archive_root_dir(&self.base_projects_dir)
+        // Archive view is Claude Code-specific: show only archived Claude sessions.
+        let archive_dir = archive_root_dir(&self.base_projects_dir);
+        let claude_dir = if self.viewing_archive {
+            archive_dir.clone()
         } else {
             self.base_projects_dir.clone()
         };
-        self.projects_dir = new_dir.clone();
-        self.reader = ChatReader::with_projects_dir(new_dir.clone());
+        self.projects_dir = claude_dir.clone();
 
         // Clear current state
         self.all_rows.clear();
@@ -642,44 +560,93 @@ impl App {
         self.top = 0;
         self.last_archived = None;
 
-        // Restart first message loader for new directory
-        let (first_msg_tx, first_msg_rx) = spawn_first_msg_loader(new_dir.clone());
+        // Restart first message loader for the new view
+        let (first_msg_tx, first_msg_rx) = spawn_first_msg_loader();
         self.first_msg_tx = Some(first_msg_tx);
         self.first_msg_rx = Some(first_msg_rx);
 
         // Restart FS watcher if enabled
         if self.watcher_enabled {
-            self.fs_ping_rx = spawn_initial_fs_watcher(&new_dir);
+            self.fs_ping_rx = spawn_initial_fs_watcher(&claude_dir);
         }
 
-        // Load conversations from the new directory
-        if let Ok(convos) = self.reader.list_conversations() {
-            let mut rows: Vec<RowItem> = convos
-                .into_iter()
-                .map(|c| {
-                    let summary_preview = c
-                        .summary
-                        .as_ref()
-                        .map(|s| single_line_preview(s, 240))
-                        .unwrap_or_default();
-                    RowItem {
-                        id: c.id,
-                        date_ms: c.created_at.unwrap_or(0),
-                        path: c.path.unwrap_or_default(),
-                        first_msg: summary_preview,
-                        file_path: c.file.display().to_string(),
-                        last_msg_ms: None,
-                    }
-                })
-                .collect();
-
-            // Apply default sort
-            sort_rows_by(&mut rows, self.sort_key, self.sort_desc);
-            self.all_rows = rows.clone();
-            self.rows = rows;
-        }
+        // Load sessions: archived Claude only when viewing archive, otherwise unified.
+        let convos = if self.viewing_archive {
+            let archive_reader = ChatReader::with_projects_dir(archive_dir);
+            archive_reader.list_conversations().unwrap_or_default()
+        } else {
+            self.history.list_sessions(self.harness_filter)
+        };
+        let mut rows: Vec<RowItem> = convos.into_iter().map(meta_to_row).collect();
+        sort_rows_by(&mut rows, self.sort_key, self.sort_desc);
+        self.all_rows = rows.clone();
+        self.rows = rows;
 
         self.rebuild_display_rows();
+    }
+
+    /// Cycle the harness filter: All -> Claude -> Codex -> Droid -> OpenCode -> All.
+    fn cycle_harness_filter(&mut self) {
+        if self.viewing_archive {
+            // Filter doesn't apply to the Claude-only archive view.
+            return;
+        }
+        self.harness_filter = match self.harness_filter {
+            None => Some(Harness::Claude),
+            Some(Harness::Claude) => Some(Harness::Codex),
+            Some(Harness::Codex) => Some(Harness::Droid),
+            Some(Harness::Droid) => Some(Harness::Opencode),
+            Some(Harness::Opencode) => None,
+        };
+        self.reload_unified();
+    }
+
+    /// Rebuild the session list from the unified reader using the current filter.
+    fn reload_unified(&mut self) {
+        let convos = self.history.list_sessions(self.harness_filter);
+        let mut rows: Vec<RowItem> = convos.into_iter().map(meta_to_row).collect();
+        sort_rows_by(&mut rows, self.sort_key, self.sort_desc);
+        self.all_rows = rows.clone();
+        if self.list_search_query.is_empty() {
+            self.rows = self.all_rows.clone();
+            if let Some(fp) = &self.filter_path {
+                self.rows = self.rows.iter().filter(|r| &r.path == fp).cloned().collect();
+            }
+            apply_sort(self);
+            self.selected = 0;
+            self.top = 0;
+        } else {
+            spawn_list_search(self);
+        }
+        self.rebuild_display_rows();
+    }
+}
+
+fn meta_to_row(c: agent_history_lib::ConversationMeta) -> RowItem {
+    let summary_preview = c
+        .summary
+        .as_ref()
+        .map(|s| single_line_preview(s, 240))
+        .unwrap_or_default();
+    RowItem {
+        id: c.id,
+        harness: c.harness,
+        is_mission: c.is_mission,
+        date_ms: c.created_at.unwrap_or(0),
+        path: c.path.unwrap_or_default(),
+        first_msg: summary_preview,
+        file_path: c.file.display().to_string(),
+        last_msg_ms: c.updated_at,
+    }
+}
+
+fn harness_color(h: Harness) -> ratatui::style::Color {
+    use ratatui::style::Color;
+    match h {
+        Harness::Claude => Color::Rgb(249, 226, 175), // warm yellow
+        Harness::Codex => Color::Rgb(166, 227, 161),  // green
+        Harness::Droid => Color::Rgb(203, 166, 247),  // mauve
+        Harness::Opencode => Color::Rgb(137, 220, 235), // cyan
     }
 }
 
@@ -1137,9 +1104,10 @@ fn render_list(f: &mut ratatui::Frame, area: Rect, app: &App) {
 
     // Compute column widths first so header aligns with rows
     let width = chunks[2].width as usize;
+    let badge_w = 3usize;
     let date_w = 16usize;
     let path_w = ((width as f32 * 0.35) as usize).clamp(20, 50);
-    let msg_w = width.saturating_sub(date_w + path_w + 7);
+    let msg_w = width.saturating_sub(badge_w + date_w + path_w + 9);
 
     let sorting_indicator = if app.sorting_in_progress {
         " ⏳"
@@ -1162,9 +1130,13 @@ fn render_list(f: &mut ratatui::Frame, area: Rect, app: &App) {
     } else {
         "🗂 Sessions"
     };
+    let harness_label = match app.harness_filter {
+        Some(h) if !app.viewing_archive => format!(" │ 🤖 {}", h.label()),
+        _ => String::new(),
+    };
     let mut title_text = if let Some(fp) = &app.filter_path {
         format!(
-            " {} │ {} of {} │ {}{}{}{}{}│ 📁 {} ",
+            " {} │ {} of {} │ {}{}{}{}{}{}│ 📁 {} ",
             view_name,
             app.rows.len(),
             app.all_rows.len(),
@@ -1172,19 +1144,21 @@ fn render_list(f: &mut ratatui::Frame, area: Rect, app: &App) {
             order_label(app),
             sorting_indicator,
             watch_indicator,
+            harness_label,
             grouped_indicator,
             agent_history_lib::short_path(fp)
         )
     } else {
         format!(
-            " {} │ {} of {} │ {}{}{}{}",
+            " {} │ {} of {} │ {}{}{}{}{}",
             view_name,
             app.rows.len(),
             app.all_rows.len(),
             sort_label(app),
             order_label(app),
             sorting_indicator,
-            watch_indicator
+            watch_indicator,
+            harness_label
         )
     };
     if app.grouped_mode && app.filter_path.is_none() {
@@ -1212,7 +1186,8 @@ fn render_list(f: &mut ratatui::Frame, area: Rect, app: &App) {
 
     // Aligned header matching the computed column widths
     let header_text = format!(
-        "{} │ {} │ {}",
+        "{} │ {} │ {} │ {}",
+        pad("", badge_w),
         pad(time_column_label(app.sort_key), date_w),
         pad("CWD", path_w),
         pad("First Message", msg_w)
@@ -1262,6 +1237,8 @@ fn render_list(f: &mut ratatui::Frame, area: Rect, app: &App) {
                             .add_modifier(Modifier::BOLD);
                     }
                     let cells: Vec<Cell> = vec![
+                        Cell::from(pad("", badge_w)),
+                        Cell::from(Span::styled("│", Style::default().fg(theme::SURFACE_BORDER))),
                         Cell::from(pad(&date, date_w)),
                         Cell::from(Span::styled("│", Style::default().fg(theme::SURFACE_BORDER))),
                         Cell::from(Span::styled(
@@ -1298,6 +1275,11 @@ fn render_list(f: &mut ratatui::Frame, area: Rect, app: &App) {
                             .add_modifier(Modifier::BOLD);
                     }
                     let cells: Vec<Cell> = vec![
+                        Cell::from(Span::styled(
+                            pad(r.harness.badge(), badge_w),
+                            Style::default().fg(harness_color(r.harness)),
+                        )),
+                        Cell::from(Span::styled("│", Style::default().fg(theme::SURFACE_BORDER))),
                         Cell::from(pad(&date, date_w)),
                         Cell::from(Span::styled("│", Style::default().fg(theme::SURFACE_BORDER))),
                         Cell::from(Span::styled(
@@ -1314,6 +1296,8 @@ fn render_list(f: &mut ratatui::Frame, area: Rect, app: &App) {
         .collect();
 
     let widths = [
+        Constraint::Length(badge_w as u16),
+        Constraint::Length(1),
         Constraint::Length(date_w as u16),
         Constraint::Length(1),
         Constraint::Length(path_w as u16),
@@ -1339,9 +1323,9 @@ fn render_list(f: &mut ratatui::Frame, area: Rect, app: &App) {
     } else if app.repath_input {
         format!(" Path: {}_  — Enter save  Esc cancel", app.repath_query)
     } else if app.grouped_mode {
-        format!(" ↑↓ move  Enter expand/open  ←→ collapse/expand  Tab flat  / search  s sort  e export  {}  A archive  ? help  q quit ", archive_action)
+        format!(" ↑↓ move  Enter expand/open  ←→ collapse/expand  Tab flat  / search  s sort  H harness  e export  {}  A archive  ? help  q quit ", archive_action)
     } else {
-        format!(" ↑↓ move  Enter open  Tab grouped  f filter  / search  s sort  e export  n rename  {}  A archive  ? help  q quit ", archive_action)
+        format!(" ↑↓ move  Enter open  Tab grouped  f filter  H harness  / search  s sort  e export  n rename  {}  A archive  ? help  q quit ", archive_action)
     };
     let footer = Paragraph::new(Line::from(Span::styled(
         footer_text,
@@ -1556,8 +1540,9 @@ fn open_selected_session(app: &mut App, viewport_height: Option<u16>) {
         let msgs = if let Some(cached) = app.messages_cache.get(&row.id) {
             cached.clone()
         } else {
-            match app.reader.get_messages_by_id(&row.id) {
-                Ok((_, fetched)) => {
+            let file_path = PathBuf::from(&row.file_path);
+            match app.history.get_messages_for(row.harness, row.is_mission, &row.id, &file_path) {
+                Ok(fetched) => {
                     app.messages_cache.insert(row.id.clone(), fetched.clone());
                     fetched
                 }
@@ -1589,6 +1574,12 @@ fn archive_selected_session(app: &mut App) -> Result<()> {
         Some(DisplayRow::Group { .. }) => return Err(anyhow!("Cannot archive a group header")),
         None => return Err(anyhow!("No session selected")),
     };
+    if selected_row.harness != Harness::Claude {
+        return Err(anyhow!(
+            "Archive is only supported for Claude Code sessions (selected: {})",
+            selected_row.harness
+        ));
+    }
 
     let original_path = PathBuf::from(&selected_row.file_path);
     let action = archive_session(&original_path, &app.projects_dir)
@@ -1646,6 +1637,12 @@ fn duplicate_selected_session(app: &mut App) -> Result<()> {
         Some(DisplayRow::Group { .. }) => return Err(anyhow!("Cannot duplicate a group header")),
         None => return Err(anyhow!("No session selected")),
     };
+    if selected_row.harness != Harness::Claude {
+        return Err(anyhow!(
+            "Duplicate is only supported for Claude Code sessions (selected: {})",
+            selected_row.harness
+        ));
+    }
 
     let original_path = PathBuf::from(&selected_row.file_path);
     let summary = if selected_row.first_msg.is_empty() {
@@ -1666,6 +1663,12 @@ fn rename_selected_session(app: &mut App) -> Result<()> {
         Some(DisplayRow::Group { .. }) => return Err(anyhow!("Cannot rename a group header")),
         None => return Err(anyhow!("No session selected")),
     };
+    if selected_row.harness != Harness::Claude {
+        return Err(anyhow!(
+            "Rename is only supported for Claude Code sessions (selected: {})",
+            selected_row.harness
+        ));
+    }
 
     let original_path = PathBuf::from(&selected_row.file_path);
     lib_rename_session(&original_path, &app.rename_query).map_err(|e| anyhow!("{}", e))?;
@@ -1690,6 +1693,12 @@ fn repath_selected_session(app: &mut App) -> Result<()> {
         Some(DisplayRow::Group { .. }) => return Err(anyhow!("Cannot repath a group header")),
         None => return Err(anyhow!("No session selected")),
     };
+    if selected_row.harness != Harness::Claude {
+        return Err(anyhow!(
+            "Repath is only supported for Claude Code sessions (selected: {})",
+            selected_row.harness
+        ));
+    }
 
     let original_file_path = PathBuf::from(&selected_row.file_path);
     let new_cwd = app.repath_query.trim();
@@ -2226,13 +2235,14 @@ fn refresh_view_after_tool_toggle(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
 ) {
     // Get the id of the currently viewed conversation
-    let id = match app.display_rows.get(app.selected) {
-        Some(DisplayRow::Conversation(row)) => Some(row.id.clone()),
+    let viewed = match app.display_rows.get(app.selected) {
+        Some(DisplayRow::Conversation(row)) => Some((row.id.clone(), row.harness, row.is_mission, row.file_path.clone())),
         _ => None,
     };
-    if let Some(id) = id {
+    if let Some((id, harness, is_mission, file_path)) = viewed {
         if !app.messages_cache.contains_key(&id) {
-            if let Ok((_, msgs)) = app.reader.get_messages_by_id(&id) {
+            let path = PathBuf::from(&file_path);
+            if let Ok(msgs) = app.history.get_messages_for(harness, is_mission, &id, &path) {
                 app.messages_cache.insert(id.clone(), msgs);
             }
         }
@@ -2514,6 +2524,7 @@ fn render_help_modal(f: &mut ratatui::Frame, area: Rect, app: &App) {
     lines.push(shortcut_line("/", "Start typing to search sessions"));
     lines.push(shortcut_line("s", "Cycle sort key"));
     lines.push(shortcut_line("o", "Toggle sort order"));
+    lines.push(shortcut_line("H", "Cycle harness filter (All/Claude/Codex/Droid/OpenCode)"));
     lines.push(shortcut_line("f", "Filter by selected path"));
     lines.push(shortcut_line("x", "Clear filters and search"));
     lines.push(shortcut_line("w", "Toggle filesystem watcher"));
@@ -3381,6 +3392,10 @@ fn main() -> Result<()> {
                                         let _ = save_sort_prefs(app.sort_key, app.sort_desc);
                                         spawn_sort(&mut app);
                                     }
+                                    KeyCode::Char('H') if !app.is_input_active() => {
+                                        app.cycle_harness_filter();
+                                        let _ = save_harness_filter_pref(app.harness_filter);
+                                    }
                                     KeyCode::Char('o') if !app.is_input_active() => {
                                         app.sort_desc = !app.sort_desc;
                                         let _ = save_sort_prefs(app.sort_key, app.sort_desc);
@@ -4018,16 +4033,20 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-fn spawn_first_msg_loader(
-    projects_dir: PathBuf,
-) -> (Sender<FirstMsgRequest>, Receiver<FirstMsgResult>) {
+fn spawn_first_msg_loader() -> (Sender<FirstMsgRequest>, Receiver<FirstMsgResult>) {
     let (req_tx, req_rx) = mpsc::channel::<FirstMsgRequest>();
     let (res_tx, res_rx) = mpsc::channel::<FirstMsgResult>();
     thread::spawn(move || {
-        let reader = ChatReader::with_projects_dir(projects_dir);
+        let history = AgentHistory::new();
         while let Ok(req) = req_rx.recv() {
-            let result = match reader.get_messages_by_path(&req.file_path) {
-                Ok((_, messages)) => {
+            let file_path = PathBuf::from(&req.file_path);
+            let result = match history.get_messages_for(
+                req.harness,
+                req.is_mission,
+                &req.id,
+                &file_path,
+            ) {
+                Ok(messages) => {
                     let first_msg = first_nonempty_text(&messages);
                     FirstMsgResult {
                         id: req.id,
@@ -4079,6 +4098,8 @@ fn ensure_first_msgs(app: &mut App, area: Rect) {
                 let req = FirstMsgRequest {
                     id: id.clone(),
                     file_path: app.rows[i].file_path.clone(),
+                    harness: app.rows[i].harness,
+                    is_mission: app.rows[i].is_mission,
                 };
                 if tx.send(req).is_ok() {
                     app.first_msg_pending.insert(id);
@@ -4265,10 +4286,11 @@ fn spawn_list_search(app: &mut App) {
     let query = app.list_search_query.to_lowercase();
     let all_rows = app.all_rows.clone();
     thread::spawn(move || {
-        let reader = ChatReader::new();
+        let history = AgentHistory::new();
         let mut results: Vec<RowItem> = Vec::new();
         for r in all_rows.into_iter() {
-            if let Ok((_, msgs)) = reader.get_messages_by_id(&r.id) {
+            let path = PathBuf::from(&r.file_path);
+            if let Ok(msgs) = history.get_messages_for(r.harness, r.is_mission, &r.id, &path) {
                 if msgs
                     .iter()
                     .any(|m| m.content.to_lowercase().contains(&query))
@@ -4286,33 +4308,22 @@ fn spawn_full_refresh(app: &mut App) {
     let (tx, rx) = mpsc::channel();
     app.update_rx = Some(rx);
     app.updating_in_progress = true;
-    let projects_dir = app.projects_dir.clone();
+    let viewing_archive = app.viewing_archive;
+    let base_projects_dir = app.base_projects_dir.clone();
+    let harness_filter = app.harness_filter;
     let key = app.sort_key;
     let desc = app.sort_desc;
 
     thread::spawn(move || {
-        let reader = ChatReader::with_projects_dir(projects_dir);
-        let mut rows: Vec<RowItem> = Vec::new();
-        if let Ok(convos) = reader.list_conversations() {
-            rows = convos
-                .into_iter()
-                .map(|c| {
-                    let summary_preview = c
-                        .summary
-                        .as_ref()
-                        .map(|s| single_line_preview(s, 240))
-                        .unwrap_or_default();
-                    RowItem {
-                        id: c.id,
-                        date_ms: c.created_at.unwrap_or(0),
-                        path: c.path.unwrap_or_default(),
-                        first_msg: summary_preview,
-                        file_path: c.file.display().to_string(),
-                        last_msg_ms: None,
-                    }
-                })
-                .collect();
-        }
+        let convos = if viewing_archive {
+            let archive_dir = archive_root_dir(&base_projects_dir);
+            let reader = ChatReader::with_projects_dir(archive_dir);
+            reader.list_conversations().unwrap_or_default()
+        } else {
+            let history = AgentHistory::new();
+            history.list_sessions(harness_filter)
+        };
+        let mut rows: Vec<RowItem> = convos.into_iter().map(meta_to_row).collect();
 
         match key {
             SortKey::Created => {
@@ -4549,6 +4560,33 @@ fn load_grouped_mode_pref() -> bool {
 fn save_grouped_mode_pref(grouped: bool) -> Result<()> {
     let mut v = read_config_json();
     v["grouped_mode"] = serde_json::json!(grouped);
+    write_config_json(&v)?;
+    Ok(())
+}
+
+fn load_harness_filter_pref() -> Option<Harness> {
+    let v = read_config_json();
+    let s = v.get("harness_filter").and_then(|x| x.as_str())?;
+    match s {
+        "claude" => Some(Harness::Claude),
+        "codex" => Some(Harness::Codex),
+        "droid" => Some(Harness::Droid),
+        "opencode" => Some(Harness::Opencode),
+        _ => None,
+    }
+}
+
+fn save_harness_filter_pref(filter: Option<Harness>) -> Result<()> {
+    let mut v = read_config_json();
+    match filter {
+        Some(Harness::Claude) => v["harness_filter"] = serde_json::json!("claude"),
+        Some(Harness::Codex) => v["harness_filter"] = serde_json::json!("codex"),
+        Some(Harness::Droid) => v["harness_filter"] = serde_json::json!("droid"),
+        Some(Harness::Opencode) => v["harness_filter"] = serde_json::json!("opencode"),
+        None => {
+            let _ = v.as_object_mut().map(|m| m.remove("harness_filter"));
+        }
+    }
     write_config_json(&v)?;
     Ok(())
 }

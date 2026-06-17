@@ -28,6 +28,17 @@ impl AgentHistory {
         }
     }
 
+    /// Like `new()` but points the Claude Code reader at an explicit projects
+    /// directory (used by `--projects-dir` / `--demo`).
+    pub fn with_claude_projects_dir(claude_dir: PathBuf) -> Self {
+        Self {
+            claude: ChatReader::with_projects_dir(claude_dir),
+            codex: CodexReader::new(),
+            factory: FactoryReader::new(),
+            opencode: OpenCodeReader::new(),
+        }
+    }
+
     /// Access the Claude Code reader (used for archive/rename/repath operations).
     pub fn claude_reader(&self) -> &ChatReader {
         &self.claude
