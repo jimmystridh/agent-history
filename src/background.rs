@@ -1,9 +1,9 @@
-use agent_history_lib::{archive_root_dir, AgentHistory, ChatReader, Harness};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
 use crate::rows::{sort_rows_by, RowItem, SortKey};
+use crate::session_source::SessionSource;
 use crate::text_search::CaseInsensitiveQuery;
 
 pub(crate) struct WorkerResult<T> {
@@ -30,6 +30,7 @@ pub(crate) fn spawn_sort_worker(
 
 pub(crate) fn spawn_list_search_worker(
     generation: u64,
+    source: SessionSource,
     query: CaseInsensitiveQuery,
     all_rows: Vec<RowItem>,
     key: SortKey,
@@ -37,12 +38,11 @@ pub(crate) fn spawn_list_search_worker(
 ) -> Receiver<WorkerResult<Vec<RowItem>>> {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
-        let history = AgentHistory::new();
         let mut results: Vec<RowItem> = Vec::new();
         for row in all_rows {
             let path = PathBuf::from(&row.file_path);
             if let Ok(messages) =
-                history.get_messages_for(row.harness, row.is_mission, &row.id, &path)
+                source.get_messages_for(row.harness, row.is_mission, &row.id, &path)
             {
                 if messages
                     .iter()
@@ -63,28 +63,49 @@ pub(crate) fn spawn_list_search_worker(
 
 pub(crate) fn spawn_full_refresh_worker(
     generation: u64,
-    viewing_archive: bool,
-    base_projects_dir: PathBuf,
-    harness_filter: Option<Harness>,
+    source: SessionSource,
     key: SortKey,
     desc: bool,
 ) -> Receiver<WorkerResult<Vec<RowItem>>> {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
-        let conversations = if viewing_archive {
-            let archive_dir = archive_root_dir(&base_projects_dir);
-            let reader = ChatReader::with_projects_dir(archive_dir);
-            reader.list_conversations().unwrap_or_default()
-        } else {
-            let history = AgentHistory::new();
-            history.list_sessions(harness_filter)
-        };
-        let mut rows: Vec<RowItem> = conversations.into_iter().map(RowItem::from_meta).collect();
-        sort_rows_by(&mut rows, key, desc);
+        let rows = source.list_rows(key, desc);
         let _ = tx.send(WorkerResult {
             generation,
             value: rows,
         });
     });
     rx
+}
+
+#[cfg(test)]
+mod tests {
+    use agent_history_lib::Harness;
+    use std::fs;
+    use std::time::Duration;
+    use tempfile::TempDir;
+
+    use super::*;
+
+    #[test]
+    fn full_refresh_worker_uses_explicit_claude_source() {
+        let temp_dir = TempDir::new().expect("create temp dir");
+        let project_dir = temp_dir.path().join("project-a");
+        fs::create_dir_all(&project_dir).expect("create project dir");
+        fs::write(
+            project_dir.join("explicit-session.jsonl"),
+            "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"hello\"}}\n",
+        )
+        .expect("write session");
+
+        let source = SessionSource::live(temp_dir.path().to_path_buf(), Some(Harness::Claude));
+        let rx = spawn_full_refresh_worker(7, source, SortKey::Created, true);
+        let result = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("worker result");
+
+        assert_eq!(result.generation, 7);
+        assert_eq!(result.value.len(), 1);
+        assert_eq!(result.value[0].id, "explicit-session");
+    }
 }

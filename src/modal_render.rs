@@ -14,10 +14,7 @@ pub(crate) fn render_info_modal(f: &mut ratatui::Frame, area: Rect, app: &App) {
         return;
     };
 
-    let message_count = app
-        .messages_cache
-        .get(&selected_row.id)
-        .map(|messages| messages.len());
+    let message_count = app.cached_message_count(&selected_row.id);
 
     let popup_area = wide_modal_area(area);
 
@@ -205,7 +202,7 @@ pub(crate) fn render_picker_modal(f: &mut ratatui::Frame, area: Rect, app: &App)
             (" Sort By ", opts)
         }
         PickerKind::Harness => {
-            let current = match app.harness_filter {
+            let current = match app.harness_filter() {
                 None => 0,
                 Some(agent_history_lib::Harness::Claude) => 1,
                 Some(agent_history_lib::Harness::Codex) => 2,

@@ -35,13 +35,13 @@ pub(crate) fn render_list(f: &mut ratatui::Frame, area: Rect, app: &App) {
         ""
     };
     let grouped_indicator = if app.list.grouped_mode { " " } else { "" };
-    let view_name = if app.viewing_archive {
+    let view_name = if app.is_viewing_archive() {
         "📦 Archive"
     } else {
         "🗂 Sessions"
     };
-    let harness_label = match app.harness_filter {
-        Some(harness) if !app.viewing_archive => format!(" │ 🤖 {}", harness.label()),
+    let harness_label = match app.harness_filter() {
+        Some(harness) if !app.is_viewing_archive() => format!(" │ 🤖 {}", harness.label()),
         _ => String::new(),
     };
     let mut title_text = if let Some(filter_path) = &app.list.filter_path {
@@ -206,7 +206,7 @@ pub(crate) fn render_list(f: &mut ratatui::Frame, area: Rect, app: &App) {
     );
     f.render_widget(table, chunks[2]);
 
-    let archive_action = if app.viewing_archive {
+    let archive_action = if app.is_viewing_archive() {
         "a restore"
     } else {
         "a archive"
@@ -256,7 +256,7 @@ pub(crate) fn render_view(f: &mut ratatui::Frame, area: Rect, app: &App) {
         .scroll((app.view.scroll, 0));
     f.render_widget(paragraph, chunks[1]);
 
-    let archive_action = if app.viewing_archive {
+    let archive_action = if app.is_viewing_archive() {
         "a restore"
     } else {
         "a archive"

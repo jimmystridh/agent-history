@@ -4,11 +4,9 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::layout::Rect;
 use ratatui::Terminal;
 use std::io;
-use std::path::PathBuf;
 
 use crate::app::{App, Mode};
 use crate::message_format::render_message_lines;
-use crate::rows::RowItem;
 use crate::text_search::CaseInsensitiveQuery;
 use crate::ui_layout::{
     block_inner, list_layout, list_visible_height, rect_contains, view_layout, view_visible_height,
@@ -164,7 +162,7 @@ pub(crate) fn open_selected_session(app: &mut App, viewport_height: Option<u16>)
         return;
     };
 
-    let messages = load_messages_for_row(app, &row).unwrap_or_default();
+    let messages = app.load_messages_for_row(&row).unwrap_or_default();
     app.view.show_tools = false;
     app.view.expand_tools = false;
     render_messages_into_view(app, &messages);
@@ -178,20 +176,6 @@ pub(crate) fn open_selected_session(app: &mut App, viewport_height: Option<u16>)
         let view_height = view_visible_height(height);
         set_view_scroll(app, usize::MAX, view_height);
     }
-}
-
-fn load_messages_for_row(app: &mut App, row: &RowItem) -> Option<Vec<Message>> {
-    if let Some(cached) = app.messages_cache.get(&row.id) {
-        return Some(cached.clone());
-    }
-
-    let file_path = PathBuf::from(&row.file_path);
-    let messages = app
-        .history
-        .get_messages_for(row.harness, row.is_mission, &row.id, &file_path)
-        .ok()?;
-    app.messages_cache.insert(row.id.clone(), messages.clone());
-    Some(messages)
 }
 
 fn render_messages_into_view(app: &mut App, messages: &[Message]) {
@@ -251,7 +235,7 @@ pub(crate) fn refresh_view_after_tool_toggle(
     let Some(row) = app.selected_conversation().cloned() else {
         return;
     };
-    let Some(messages) = load_messages_for_row(app, &row) else {
+    let Some(messages) = app.load_messages_for_row(&row) else {
         return;
     };
 

@@ -1,8 +1,6 @@
 use ratatui::layout::Rect;
 
 use crate::app::App;
-use crate::first_message::FirstMsgRequest;
-use crate::message_format::first_nonempty_text;
 use crate::rows::{DisplayRow, RowItem};
 
 pub(crate) fn ensure_first_msgs(app: &mut App, area: Rect) {
@@ -18,29 +16,7 @@ pub(crate) fn ensure_first_msgs(app: &mut App, area: Rect) {
         body_height,
     );
     for row in candidates {
-        if row.first_msg.is_empty() {
-            if apply_cached_first_message(app, &row.id) {
-                continue;
-            }
-
-            if app.first_msg_pending.contains(&row.id) {
-                continue;
-            }
-
-            if let Some(tx) = app.first_msg_tx.as_ref() {
-                let request = FirstMsgRequest {
-                    id: row.id.clone(),
-                    file_path: row.file_path,
-                    harness: row.harness,
-                    is_mission: row.is_mission,
-                };
-                if tx.send(request).is_ok() {
-                    app.first_msg_pending.insert(row.id);
-                } else {
-                    app.first_msg_tx = None;
-                }
-            }
-        }
+        app.queue_first_msg_request(row);
     }
 }
 
@@ -62,28 +38,6 @@ fn visible_preview_candidates(
             }
         })
         .collect()
-}
-
-fn apply_cached_first_message(app: &mut App, id: &str) -> bool {
-    let Some(messages) = app.messages_cache.get(id) else {
-        return false;
-    };
-    let Some(first_text) = first_nonempty_text(messages) else {
-        return false;
-    };
-
-    set_row_first_msg(app, id, &first_text);
-    app.first_msg_pending.remove(id);
-    true
-}
-
-fn set_row_first_msg(app: &mut App, id: &str, first_msg: &str) {
-    if let Some(row) = app.list.all_rows.iter_mut().find(|row| row.id == id) {
-        row.first_msg = first_msg.to_string();
-    }
-    if let Some(row) = app.list.rows.iter_mut().find(|row| row.id == id) {
-        row.first_msg = first_msg.to_string();
-    }
 }
 
 #[cfg(test)]

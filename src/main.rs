@@ -1,5 +1,6 @@
 mod app;
 mod background;
+mod commands;
 mod config;
 mod demo_data;
 mod first_message;
@@ -17,6 +18,7 @@ mod runtime_updates;
 mod screen_render;
 mod session_actions;
 mod session_resume;
+mod session_source;
 mod shell_integration;
 mod startup;
 mod terminal_session;

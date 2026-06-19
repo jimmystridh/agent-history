@@ -2,12 +2,9 @@ use anyhow::Result;
 use crossterm::event::{KeyCode, KeyModifiers};
 
 use crate::app::{handle_picker_key, App, Mode};
-use crate::html_export::export_html;
+use crate::commands::{execute_shared_command, SharedCommand};
 use crate::navigation::{refresh_view_after_tool_toggle, set_view_scroll};
-use crate::session_actions::{
-    archive_selected_session, repath_selected_session, unarchive_selected_session,
-    undo_last_archive,
-};
+use crate::session_actions::repath_selected_session;
 use crate::terminal_session::AppTerminal;
 use crate::text_search::CaseInsensitiveQuery;
 use crate::ui_layout::view_visible_height;
@@ -35,14 +32,10 @@ pub(crate) fn handle_view_key(
 
     match code {
         KeyCode::Esc if app.modals.show_info => {
-            app.modals.show_info = false;
-            crossterm::execute!(terminal.backend_mut(), crossterm::event::EnableMouseCapture)?;
+            execute_shared_command(app, terminal, SharedCommand::CloseInfo)?;
         }
         KeyCode::Char('?') if !app.is_input_active() => {
-            if app.modals.show_info {
-                crossterm::execute!(terminal.backend_mut(), crossterm::event::EnableMouseCapture)?;
-            }
-            app.open_help_modal();
+            execute_shared_command(app, terminal, SharedCommand::OpenHelp)?;
         }
         KeyCode::Char('q') | KeyCode::Esc if !app.view.search_input && !app.modals.show_info => {
             app.mode = Mode::List;
@@ -170,56 +163,37 @@ pub(crate) fn handle_view_key(
             app.repath_query.push(c);
         }
         KeyCode::Char('e') if !app.is_input_active() => {
-            if let Some(row) = app.selected_conversation() {
-                if let Some(messages) = app.messages_cache.get(&row.id) {
-                    if let Ok(path) = export_html(&row.id, &row.path, messages) {
-                        let _ = open::that(path);
-                    }
-                }
-            }
+            execute_shared_command(app, terminal, SharedCommand::ExportSelected)?;
         }
         KeyCode::Char('a') if !app.is_input_active() => {
-            let result = if app.viewing_archive {
-                unarchive_selected_session(app)
-            } else {
-                archive_selected_session(app)
-            };
-            match result {
-                Ok(()) => {
-                    app.reset_view_state();
-                }
-                Err(error) => {
-                    let action = if app.viewing_archive {
-                        "restore"
-                    } else {
-                        "archive"
-                    };
-                    eprintln!("Failed to {} session: {}", action, error);
-                }
-            }
-        }
-        KeyCode::Char('A') if !app.is_input_active() => {
-            app.reset_view_state();
-            app.toggle_archive_view();
-        }
-        KeyCode::Char('u') if !app.is_input_active() => {
-            if let Err(error) = undo_last_archive(app) {
-                eprintln!("Failed to undo archive: {}", error);
-            }
-        }
-        KeyCode::Char('i') if !app.is_input_active() => {
-            app.modals.show_info = true;
-            app.modals.show_help = false;
-            crossterm::execute!(
-                terminal.backend_mut(),
-                crossterm::event::DisableMouseCapture
+            execute_shared_command(
+                app,
+                terminal,
+                SharedCommand::ArchiveOrRestore {
+                    return_to_list: true,
+                },
             )?;
         }
+        KeyCode::Char('A') if !app.is_input_active() => {
+            execute_shared_command(
+                app,
+                terminal,
+                SharedCommand::ToggleArchiveView {
+                    return_to_list: true,
+                },
+            )?;
+        }
+        KeyCode::Char('u') if !app.is_input_active() => {
+            execute_shared_command(app, terminal, SharedCommand::UndoLastArchive)?;
+        }
+        KeyCode::Char('i') if !app.is_input_active() => {
+            execute_shared_command(app, terminal, SharedCommand::OpenInfo)?;
+        }
         KeyCode::Char('r') if !app.is_input_active() => {
-            app.request_resume_selected();
+            execute_shared_command(app, terminal, SharedCommand::ResumeSelected)?;
         }
         KeyCode::Char('p') if !app.is_input_active() => {
-            app.start_repath_selected();
+            execute_shared_command(app, terminal, SharedCommand::StartRepath)?;
         }
         _ => {}
     }

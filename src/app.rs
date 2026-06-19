@@ -1,10 +1,10 @@
-use agent_history_lib::{archive_root_dir, AgentHistory, ChatReader, Harness, Message};
+use agent_history_lib::{archive_root_dir, Harness, Message};
 use anyhow::Result;
 use crossterm::event::KeyCode;
 use ratatui::text::Line;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, Sender};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::time::Instant;
 
 use crate::background::{
@@ -18,9 +18,10 @@ use crate::config::{
 use crate::first_message::{spawn_first_msg_loader, FirstMsgRequest, FirstMsgResult};
 use crate::fs_watch::spawn_project_watcher;
 use crate::rows::{
-    build_display_rows, rows_matching_filter, sort_rows_by, ArchivedAction, DisplayRow, RowItem,
-    SortKey,
+    build_display_rows, remove_row_by_id, rows_matching_filter, sort_rows_by, ArchivedAction,
+    DisplayRow, RowItem, SortKey,
 };
+use crate::session_source::SessionSource;
 use crate::text_search::CaseInsensitiveQuery;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,13 +31,12 @@ pub(crate) enum Mode {
 }
 
 pub(crate) struct App {
-    pub(crate) history: AgentHistory,
-    pub(crate) projects_dir: PathBuf,
-    pub(crate) base_projects_dir: PathBuf,
-    pub(crate) viewing_archive: bool,
-    pub(crate) harness_filter: Option<Harness>,
-    pub(crate) messages_cache: HashMap<String, Vec<Message>>,
-    pub(crate) last_archived: Option<ArchivedAction>,
+    projects_dir: PathBuf,
+    base_projects_dir: PathBuf,
+    viewing_archive: bool,
+    harness_filter: Option<Harness>,
+    messages_cache: HashMap<String, Vec<Message>>,
+    last_archived: Option<ArchivedAction>,
     pub(crate) mode: Mode,
     pub(crate) list: ListState,
     pub(crate) view: ViewState,
@@ -47,9 +47,9 @@ pub(crate) struct App {
     pub(crate) workers: WorkerState,
     pub(crate) modals: ModalState,
     pub(crate) resume_session_request: Option<(Harness, String, String)>,
-    pub(crate) first_msg_tx: Option<Sender<FirstMsgRequest>>,
-    pub(crate) first_msg_rx: Option<Receiver<FirstMsgResult>>,
-    pub(crate) first_msg_pending: HashSet<String>,
+    first_msg_tx: Option<Sender<FirstMsgRequest>>,
+    first_msg_rx: Option<Receiver<FirstMsgResult>>,
+    first_msg_pending: HashSet<String>,
 }
 
 pub(crate) struct ListState {
@@ -224,10 +224,10 @@ pub(crate) enum PickerKind {
 
 impl App {
     pub(crate) fn new_with_projects(projects_dir: PathBuf) -> Result<Self> {
-        let history = AgentHistory::with_claude_projects_dir(projects_dir.clone());
         let harness_filter_pref = load_harness_filter_pref();
-        let convos = history.list_sessions(harness_filter_pref);
-        let (first_msg_tx, first_msg_rx) = spawn_first_msg_loader();
+        let initial_source = SessionSource::live(projects_dir.clone(), harness_filter_pref);
+        let first_msg_source = SessionSource::live(projects_dir.clone(), harness_filter_pref);
+        let (first_msg_tx, first_msg_rx) = spawn_first_msg_loader(first_msg_source);
         let mut first_msg_rx_opt = Some(first_msg_rx);
         let watch_pref = load_watcher_pref();
         let (sort_key_pref, sort_desc_pref) = load_sort_prefs();
@@ -235,8 +235,7 @@ impl App {
         let claude_command_pref = load_claude_command_pref();
         let quit_after_launch_pref = load_quit_after_launch_pref();
 
-        let mut rows: Vec<RowItem> = convos.into_iter().map(RowItem::from_meta).collect();
-        sort_rows_by(&mut rows, SortKey::Created, true);
+        let rows = initial_source.list_rows(SortKey::Created, true);
 
         let ping_rx = if watch_pref {
             spawn_project_watcher(&projects_dir)
@@ -245,7 +244,6 @@ impl App {
         };
 
         let mut app = Self {
-            history,
             projects_dir: projects_dir.clone(),
             base_projects_dir: projects_dir.clone(),
             viewing_archive: false,
@@ -274,6 +272,276 @@ impl App {
         };
         app.set_filter(filter_pref);
         Ok(app)
+    }
+
+    pub(crate) fn session_source(&self) -> SessionSource {
+        if self.viewing_archive {
+            SessionSource::archive(self.base_projects_dir.clone())
+        } else {
+            SessionSource::live(self.base_projects_dir.clone(), self.harness_filter)
+        }
+    }
+
+    pub(crate) fn projects_dir(&self) -> &PathBuf {
+        &self.projects_dir
+    }
+
+    pub(crate) fn base_projects_dir(&self) -> &PathBuf {
+        &self.base_projects_dir
+    }
+
+    pub(crate) fn is_viewing_archive(&self) -> bool {
+        self.viewing_archive
+    }
+
+    pub(crate) fn harness_filter(&self) -> Option<Harness> {
+        self.harness_filter
+    }
+
+    pub(crate) fn cached_message_count(&self, id: &str) -> Option<usize> {
+        self.messages_cache.get(id).map(Vec::len)
+    }
+
+    pub(crate) fn load_messages_for_row(&mut self, row: &RowItem) -> Option<Vec<Message>> {
+        if let Some(cached) = self.messages_cache.get(&row.id) {
+            return Some(cached.clone());
+        }
+
+        let file_path = PathBuf::from(&row.file_path);
+        let messages = self
+            .session_source()
+            .get_messages_for(row.harness, row.is_mission, &row.id, &file_path)
+            .ok()?;
+        self.cache_messages(row.id.clone(), messages.clone());
+        Some(messages)
+    }
+
+    pub(crate) fn cache_messages(&mut self, id: String, messages: Vec<Message>) {
+        if !messages.is_empty() {
+            self.messages_cache.insert(id, messages);
+        }
+    }
+
+    pub(crate) fn remove_session_cache(&mut self, id: &str) {
+        self.messages_cache.remove(id);
+        self.first_msg_pending.remove(id);
+    }
+
+    pub(crate) fn queue_first_msg_request(&mut self, row: RowItem) {
+        if !row.first_msg.is_empty()
+            || self.apply_cached_first_message(&row.id)
+            || self.first_msg_pending.contains(&row.id)
+        {
+            return;
+        }
+
+        let Some(tx) = self.first_msg_tx.as_ref() else {
+            return;
+        };
+
+        let request = FirstMsgRequest {
+            id: row.id.clone(),
+            file_path: row.file_path,
+            harness: row.harness,
+            is_mission: row.is_mission,
+        };
+        if tx.send(request).is_ok() {
+            self.first_msg_pending.insert(row.id);
+        } else {
+            self.first_msg_tx = None;
+        }
+    }
+
+    pub(crate) fn drain_first_message_results(&mut self) -> Vec<FirstMsgResult> {
+        let mut results = Vec::new();
+        let mut channel_disconnected = false;
+
+        if let Some(rx) = &self.first_msg_rx {
+            loop {
+                match rx.try_recv() {
+                    Ok(result) => results.push(result),
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        channel_disconnected = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if channel_disconnected {
+            self.first_msg_rx = None;
+        }
+
+        results
+    }
+
+    pub(crate) fn apply_first_message_result(&mut self, result: FirstMsgResult) {
+        let FirstMsgResult {
+            id,
+            first_msg,
+            messages,
+        } = result;
+        self.first_msg_pending.remove(&id);
+        self.cache_messages(id.clone(), messages);
+        if let Some(first) = first_msg {
+            self.set_row_first_msg(&id, &first);
+        }
+    }
+
+    pub(crate) fn set_row_first_msg(&mut self, id: &str, first_msg: &str) {
+        let first_msg = first_msg.to_string();
+        self.update_row(id, |row| {
+            row.first_msg = first_msg.clone();
+        });
+    }
+
+    pub(crate) fn set_row_path(&mut self, id: &str, path: &str, file_path: &str) {
+        let path = path.to_string();
+        let file_path = file_path.to_string();
+        self.update_row(id, |row| {
+            row.path = path.clone();
+            row.file_path = file_path.clone();
+        });
+    }
+
+    pub(crate) fn remove_session_from_rows(&mut self, id: &str) {
+        self.remove_session_cache(id);
+        let _ = remove_row_by_id(&mut self.list.all_rows, id);
+        let _ = remove_row_by_id(&mut self.list.rows, id);
+        self.rebuild_display_rows();
+        self.adjust_selection_after_change();
+    }
+
+    pub(crate) fn insert_session_row(&mut self, row: RowItem) -> bool {
+        self.remove_session_cache(&row.id);
+        self.list.all_rows.push(row.clone());
+        sort_rows_by(
+            &mut self.list.all_rows,
+            self.list.sort_key,
+            self.list.sort_desc,
+        );
+
+        let include_row = self
+            .list
+            .filter_path
+            .as_ref()
+            .is_none_or(|path| row.path == *path);
+        if self.list.search_query.is_empty() && include_row {
+            self.list.rows.push(row);
+            sort_rows_by(&mut self.list.rows, self.list.sort_key, self.list.sort_desc);
+            self.rebuild_display_rows();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn retain_first_message_pending_for_loaded_rows(&mut self) {
+        self.first_msg_pending
+            .retain(|id| self.list.all_rows.iter().any(|row| &row.id == id));
+    }
+
+    pub(crate) fn apply_sorted_rows(&mut self, rows: Vec<RowItem>) {
+        self.list.rows = rows;
+        self.rebuild_display_rows();
+    }
+
+    pub(crate) fn apply_list_search_rows(&mut self, rows: Vec<RowItem>) {
+        self.list.rows = rows;
+        self.list.selected = 0;
+        self.list.top = 0;
+        self.rebuild_display_rows();
+    }
+
+    pub(crate) fn apply_full_refresh_rows(&mut self, rows: Vec<RowItem>) -> bool {
+        let mut new_rows: Vec<RowItem> = rows
+            .into_iter()
+            .filter(|row| Path::new(&row.file_path).exists())
+            .collect();
+        self.preserve_loaded_first_messages(&mut new_rows);
+
+        self.list.all_rows = new_rows;
+        self.retain_first_message_pending_for_loaded_rows();
+
+        if self.list.search_query.is_empty() {
+            self.sync_rows_from_all();
+            self.restore_list_position();
+            false
+        } else {
+            self.clear_pending_list_position();
+            self.list.selected = 0;
+            self.list.top = 0;
+            true
+        }
+    }
+
+    pub(crate) fn set_last_archived(&mut self, action: ArchivedAction) {
+        self.last_archived = Some(action);
+    }
+
+    pub(crate) fn last_archived(&self) -> Option<ArchivedAction> {
+        self.last_archived.clone()
+    }
+
+    pub(crate) fn clear_last_archived(&mut self) {
+        self.last_archived = None;
+    }
+
+    pub(crate) fn adjust_selection_after_change(&mut self) {
+        let row_count = self.list.display_rows.len();
+        if row_count == 0 {
+            self.list.selected = 0;
+            self.list.top = 0;
+            return;
+        }
+
+        if self.list.selected >= row_count {
+            self.list.selected = row_count - 1;
+        }
+
+        if self.list.top > self.list.selected {
+            self.list.top = self.list.selected;
+        }
+
+        let max_top = row_count.saturating_sub(1);
+        if self.list.top > max_top {
+            self.list.top = max_top;
+        }
+    }
+
+    fn apply_cached_first_message(&mut self, id: &str) -> bool {
+        let Some(messages) = self.messages_cache.get(id) else {
+            return false;
+        };
+        let Some(first_text) = crate::message_format::first_nonempty_text(messages) else {
+            return false;
+        };
+
+        self.set_row_first_msg(id, &first_text);
+        self.first_msg_pending.remove(id);
+        true
+    }
+
+    fn update_row(&mut self, id: &str, mut update: impl FnMut(&mut RowItem)) {
+        if let Some(row) = self.list.all_rows.iter_mut().find(|row| row.id == id) {
+            update(row);
+        }
+        if let Some(row) = self.list.rows.iter_mut().find(|row| row.id == id) {
+            update(row);
+        }
+    }
+
+    fn preserve_loaded_first_messages(&self, new_rows: &mut [RowItem]) {
+        for new_row in new_rows {
+            if new_row.first_msg.is_empty() {
+                if let Some(old_row) = self.list.all_rows.iter().find(|row| row.id == new_row.id) {
+                    if !old_row.first_msg.is_empty() {
+                        new_row.first_msg = old_row.first_msg.clone();
+                    }
+                }
+            }
+        }
     }
 
     pub(crate) fn set_filter(&mut self, path: Option<String>) {
@@ -472,6 +740,15 @@ impl App {
         self.modals.show_settings = false;
     }
 
+    pub(crate) fn open_info_modal(&mut self) {
+        self.modals.show_info = true;
+        self.modals.show_help = false;
+    }
+
+    pub(crate) fn close_info_modal(&mut self) {
+        self.modals.show_info = false;
+    }
+
     pub(crate) fn open_settings_modal(&mut self) {
         self.modals.show_help = false;
         self.modals.show_settings = true;
@@ -538,7 +815,7 @@ impl App {
         self.list.top = 0;
         self.last_archived = None;
 
-        let (first_msg_tx, first_msg_rx) = spawn_first_msg_loader();
+        let (first_msg_tx, first_msg_rx) = spawn_first_msg_loader(self.session_source());
         self.first_msg_tx = Some(first_msg_tx);
         self.first_msg_rx = Some(first_msg_rx);
 
@@ -546,14 +823,9 @@ impl App {
             self.workers.fs_ping_rx = spawn_project_watcher(&claude_dir);
         }
 
-        let convos = if self.viewing_archive {
-            let archive_reader = ChatReader::with_projects_dir(archive_dir);
-            archive_reader.list_conversations().unwrap_or_default()
-        } else {
-            self.history.list_sessions(self.harness_filter)
-        };
-        let mut rows: Vec<RowItem> = convos.into_iter().map(RowItem::from_meta).collect();
-        sort_rows_by(&mut rows, self.list.sort_key, self.list.sort_desc);
+        let rows = self
+            .session_source()
+            .list_rows(self.list.sort_key, self.list.sort_desc);
         self.list.all_rows = rows.clone();
         self.list.rows = rows;
 
@@ -641,9 +913,9 @@ impl App {
     }
 
     pub(crate) fn reload_unified(&mut self) {
-        let convos = self.history.list_sessions(self.harness_filter);
-        let mut rows: Vec<RowItem> = convos.into_iter().map(RowItem::from_meta).collect();
-        sort_rows_by(&mut rows, self.list.sort_key, self.list.sort_desc);
+        let rows = self
+            .session_source()
+            .list_rows(self.list.sort_key, self.list.sort_desc);
         self.list.all_rows = rows;
         if self.list.search_query.is_empty() {
             self.sync_rows_from_all();
@@ -683,6 +955,7 @@ pub(crate) fn spawn_list_search(app: &mut App) {
     let generation = app.workers.next_list_search_generation();
     app.workers.list_search_rx = Some(spawn_list_search_worker(
         generation,
+        app.session_source(),
         CaseInsensitiveQuery::new(&app.list.search_query),
         app.list.all_rows.clone(),
         app.list.sort_key,
@@ -696,9 +969,7 @@ pub(crate) fn spawn_full_refresh(app: &mut App) {
     let generation = app.workers.next_update_generation();
     app.workers.update_rx = Some(spawn_full_refresh_worker(
         generation,
-        app.viewing_archive,
-        app.base_projects_dir.clone(),
-        app.harness_filter,
+        app.session_source(),
         app.list.sort_key,
         app.list.sort_desc,
     ));

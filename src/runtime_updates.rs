@@ -1,10 +1,7 @@
-use std::path::Path;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use crate::app::{spawn_full_refresh, spawn_list_search, App};
-use crate::first_message::FirstMsgResult;
-use crate::rows::RowItem;
 
 pub(crate) fn process_background_updates(app: &mut App) -> bool {
     let mut needs_redraw = false;
@@ -55,8 +52,7 @@ fn apply_sort_result(app: &mut App) -> bool {
         &mut app.workers.sorting_in_progress,
     ) {
         WorkerPoll::Ready(result) if result.generation == app.workers.sort_generation => {
-            app.list.rows = result.value;
-            app.rebuild_display_rows();
+            app.apply_sorted_rows(result.value);
             true
         }
         WorkerPoll::Ready(_) => false,
@@ -71,10 +67,7 @@ fn apply_list_search_result(app: &mut App) -> bool {
         &mut app.workers.list_search_in_progress,
     ) {
         WorkerPoll::Ready(result) if result.generation == app.workers.list_search_generation => {
-            app.list.rows = result.value;
-            app.list.selected = 0;
-            app.list.top = 0;
-            app.rebuild_display_rows();
+            app.apply_list_search_rows(result.value);
             true
         }
         WorkerPoll::Ready(_) => false,
@@ -89,27 +82,9 @@ fn apply_full_refresh_result(app: &mut App) -> bool {
         &mut app.workers.updating_in_progress,
     ) {
         WorkerPoll::Ready(result) if result.generation == app.workers.update_generation => {
-            let mut new_rows: Vec<RowItem> = result
-                .value
-                .into_iter()
-                .filter(|row| Path::new(&row.file_path).exists())
-                .collect();
-            preserve_loaded_first_messages(app, &mut new_rows);
-
-            app.list.all_rows = new_rows;
-
-            if app.list.search_query.is_empty() {
-                app.sync_rows_from_all();
-                app.restore_list_position();
-            } else {
-                app.clear_pending_list_position();
+            if app.apply_full_refresh_rows(result.value) {
                 spawn_list_search(app);
-                app.list.selected = 0;
-                app.list.top = 0;
             }
-
-            app.first_msg_pending
-                .retain(|id| app.list.all_rows.iter().any(|row| &row.id == id));
             true
         }
         WorkerPoll::Ready(_) => false,
@@ -118,59 +93,12 @@ fn apply_full_refresh_result(app: &mut App) -> bool {
     }
 }
 
-fn preserve_loaded_first_messages(app: &App, new_rows: &mut [RowItem]) {
-    for new_row in new_rows {
-        if new_row.first_msg.is_empty() {
-            if let Some(old_row) = app.list.all_rows.iter().find(|row| row.id == new_row.id) {
-                if !old_row.first_msg.is_empty() {
-                    new_row.first_msg = old_row.first_msg.clone();
-                }
-            }
-        }
-    }
-}
-
 fn apply_first_message_results(app: &mut App) -> bool {
-    let mut needs_redraw = false;
-    let mut channel_disconnected = false;
-
-    if let Some(rx) = &app.first_msg_rx {
-        loop {
-            match rx.try_recv() {
-                Ok(result) => {
-                    let FirstMsgResult {
-                        id,
-                        first_msg,
-                        messages,
-                    } = result;
-                    app.first_msg_pending.remove(&id);
-                    if !messages.is_empty() {
-                        app.messages_cache.insert(id.clone(), messages);
-                    }
-                    if let Some(first) = first_msg {
-                        if let Some(row) = app.list.all_rows.iter_mut().find(|row| row.id == id) {
-                            row.first_msg = first.clone();
-                        }
-                        if let Some(row) = app.list.rows.iter_mut().find(|row| row.id == id) {
-                            row.first_msg = first;
-                        }
-                    }
-                    needs_redraw = true;
-                }
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => {
-                    channel_disconnected = true;
-                    needs_redraw = true;
-                    break;
-                }
-            }
-        }
+    let results = app.drain_first_message_results();
+    let needs_redraw = !results.is_empty();
+    for result in results {
+        app.apply_first_message_result(result);
     }
-
-    if channel_disconnected {
-        app.first_msg_rx = None;
-    }
-
     needs_redraw
 }
 

@@ -2,12 +2,11 @@ use anyhow::Result;
 use crossterm::event::{KeyCode, KeyModifiers};
 
 use crate::app::{handle_picker_key, spawn_fs_watcher, spawn_list_search, spawn_sort, App};
+use crate::commands::{execute_shared_command, SharedCommand};
 use crate::config::{save_filter_pref, save_grouped_mode_pref, save_sort_prefs, save_watcher_pref};
-use crate::html_export::export_html;
 use crate::navigation::{adjust_list_window, open_selected_session};
 use crate::session_actions::{
-    archive_selected_session, duplicate_selected_session, rename_selected_session,
-    repath_selected_session, unarchive_selected_session, undo_last_archive,
+    duplicate_selected_session, rename_selected_session, repath_selected_session,
 };
 use crate::terminal_session::AppTerminal;
 use crate::ui_layout::list_visible_height;
@@ -47,17 +46,13 @@ pub(crate) fn handle_list_key(
             app.list.search_input = false;
         }
         KeyCode::Esc if app.modals.show_info => {
-            app.modals.show_info = false;
-            crossterm::execute!(terminal.backend_mut(), crossterm::event::EnableMouseCapture)?;
+            execute_shared_command(app, terminal, SharedCommand::CloseInfo)?;
         }
         KeyCode::Esc if app.modals.show_settings => {
             app.cancel_settings_modal();
         }
         KeyCode::Char('?') if !app.is_input_active() => {
-            if app.modals.show_info {
-                crossterm::execute!(terminal.backend_mut(), crossterm::event::EnableMouseCapture)?;
-            }
-            app.open_help_modal();
+            execute_shared_command(app, terminal, SharedCommand::OpenHelp)?;
         }
         KeyCode::Char('s') if !app.is_input_active() => {
             app.open_sort_picker();
@@ -81,30 +76,31 @@ pub(crate) fn handle_list_key(
             let _ = save_watcher_pref(app.workers.watcher_enabled);
         }
         KeyCode::Char('i') if !app.is_input_active() => {
-            app.modals.show_info = true;
-            app.modals.show_help = false;
-            crossterm::execute!(
-                terminal.backend_mut(),
-                crossterm::event::DisableMouseCapture
-            )?;
+            execute_shared_command(app, terminal, SharedCommand::OpenInfo)?;
         }
         KeyCode::Char(',') if !app.is_input_active() => {
             app.open_settings_modal();
         }
         KeyCode::Char('r') if !app.is_input_active() => {
-            app.request_resume_selected();
+            execute_shared_command(app, terminal, SharedCommand::ResumeSelected)?;
         }
         KeyCode::Char('a') if !app.is_input_active() => {
-            if app.viewing_archive {
-                if let Err(err) = unarchive_selected_session(app) {
-                    eprintln!("Failed to restore session: {}", err);
-                }
-            } else if let Err(err) = archive_selected_session(app) {
-                eprintln!("Failed to archive session: {}", err);
-            }
+            execute_shared_command(
+                app,
+                terminal,
+                SharedCommand::ArchiveOrRestore {
+                    return_to_list: false,
+                },
+            )?;
         }
         KeyCode::Char('A') if !app.is_input_active() => {
-            app.toggle_archive_view();
+            execute_shared_command(
+                app,
+                terminal,
+                SharedCommand::ToggleArchiveView {
+                    return_to_list: false,
+                },
+            )?;
         }
         KeyCode::Char('d') if !app.is_input_active() => {
             if let Err(err) = duplicate_selected_session(app) {
@@ -115,12 +111,10 @@ pub(crate) fn handle_list_key(
             app.start_rename_selected();
         }
         KeyCode::Char('p') if !app.is_input_active() => {
-            app.start_repath_selected();
+            execute_shared_command(app, terminal, SharedCommand::StartRepath)?;
         }
         KeyCode::Char('u') if !app.is_input_active() => {
-            if let Err(err) = undo_last_archive(app) {
-                eprintln!("Failed to undo archive: {}", err);
-            }
+            execute_shared_command(app, terminal, SharedCommand::UndoLastArchive)?;
         }
         KeyCode::Char('/') if !app.is_input_active() => {
             app.clear_list_search();
@@ -277,15 +271,7 @@ pub(crate) fn handle_list_key(
             app.rebuild_display_rows();
         }
         KeyCode::Char('e') if !app.is_input_active() => {
-            if !app.is_group_selected() {
-                if let Some(row) = app.selected_conversation() {
-                    if let Some(messages) = app.messages_cache.get(&row.id) {
-                        if let Ok(path) = export_html(&row.id, &row.path, messages) {
-                            let _ = open::that(path);
-                        }
-                    }
-                }
-            }
+            execute_shared_command(app, terminal, SharedCommand::ExportSelected)?;
         }
         _ => {}
     }

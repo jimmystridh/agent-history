@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use crate::app::{spawn_full_refresh, spawn_list_search, App};
 use crate::message_format::single_line_preview;
-use crate::rows::{remove_row_by_id, sort_rows_by, ArchivedAction, DisplayRow, RowItem};
+use crate::rows::{ArchivedAction, DisplayRow, RowItem};
 
 pub(crate) fn archive_selected_session(app: &mut App) -> Result<()> {
     let selected_row = selected_conversation(app, "archive")?;
@@ -17,17 +17,10 @@ pub(crate) fn archive_selected_session(app: &mut App) -> Result<()> {
 
     let original_path = PathBuf::from(&selected_row.file_path);
     let action =
-        archive_session(&original_path, &app.projects_dir).map_err(|e| anyhow!("{}", e))?;
+        archive_session(&original_path, app.projects_dir()).map_err(|e| anyhow!("{}", e))?;
 
-    app.messages_cache.remove(&selected_row.id);
-    app.first_msg_pending.remove(&selected_row.id);
-    let _ = remove_row_by_id(&mut app.list.all_rows, &selected_row.id);
-    let _ = remove_row_by_id(&mut app.list.rows, &selected_row.id);
-
-    app.rebuild_display_rows();
-    adjust_selection_after_change(app);
-
-    app.last_archived = Some(ArchivedAction {
+    app.remove_session_from_rows(&selected_row.id);
+    app.set_last_archived(ArchivedAction {
         row: selected_row,
         original_path: action.original_path,
         archived_path: action.new_path,
@@ -40,19 +33,12 @@ pub(crate) fn unarchive_selected_session(app: &mut App) -> Result<()> {
     let selected_row = selected_conversation(app, "unarchive")?;
 
     let archived_path = PathBuf::from(&selected_row.file_path);
-    let archive_dir = archive_root_dir(&app.base_projects_dir);
-    let action = unarchive_session(&archived_path, &archive_dir, &app.base_projects_dir)
+    let archive_dir = archive_root_dir(app.base_projects_dir());
+    let action = unarchive_session(&archived_path, &archive_dir, app.base_projects_dir())
         .map_err(|e| anyhow!("{}", e))?;
 
-    app.messages_cache.remove(&selected_row.id);
-    app.first_msg_pending.remove(&selected_row.id);
-    let _ = remove_row_by_id(&mut app.list.all_rows, &selected_row.id);
-    let _ = remove_row_by_id(&mut app.list.rows, &selected_row.id);
-
-    app.rebuild_display_rows();
-    adjust_selection_after_change(app);
-
-    app.last_archived = Some(ArchivedAction {
+    app.remove_session_from_rows(&selected_row.id);
+    app.set_last_archived(ArchivedAction {
         row: selected_row,
         original_path: action.new_path,
         archived_path: action.original_path,
@@ -89,17 +75,7 @@ pub(crate) fn rename_selected_session(app: &mut App) -> Result<()> {
 
     let preview = single_line_preview(&app.rename_query, 240);
 
-    if let Some(row) = app
-        .list
-        .all_rows
-        .iter_mut()
-        .find(|r| r.id == selected_row.id)
-    {
-        row.first_msg = preview.clone();
-    }
-    if let Some(row) = app.list.rows.iter_mut().find(|r| r.id == selected_row.id) {
-        row.first_msg = preview;
-    }
+    app.set_row_first_msg(&selected_row.id, &preview);
 
     Ok(())
 }
@@ -110,7 +86,7 @@ pub(crate) fn repath_selected_session(app: &mut App) -> Result<()> {
 
     let original_file_path = PathBuf::from(&selected_row.file_path);
     let new_cwd = app.repath_query.trim().to_string();
-    let action = lib_repath_session(&original_file_path, &new_cwd, &app.projects_dir)
+    let action = lib_repath_session(&original_file_path, &new_cwd, app.projects_dir())
         .map_err(|e| anyhow!("{}", e))?;
 
     app.workers
@@ -120,19 +96,7 @@ pub(crate) fn repath_selected_session(app: &mut App) -> Result<()> {
     let new_path_str = new_cwd.clone();
     let new_file_path_str = action.new_path.to_string_lossy().to_string();
 
-    if let Some(row) = app
-        .list
-        .all_rows
-        .iter_mut()
-        .find(|r| r.id == selected_row.id)
-    {
-        row.path = new_path_str.clone();
-        row.file_path = new_file_path_str.clone();
-    }
-    if let Some(row) = app.list.rows.iter_mut().find(|r| r.id == selected_row.id) {
-        row.path = new_path_str;
-        row.file_path = new_file_path_str;
-    }
+    app.set_row_path(&selected_row.id, &new_path_str, &new_file_path_str);
 
     app.rebuild_display_rows();
     select_display_row_for_session(app, &selected_row.id, &new_cwd);
@@ -141,7 +105,7 @@ pub(crate) fn repath_selected_session(app: &mut App) -> Result<()> {
 }
 
 pub(crate) fn undo_last_archive(app: &mut App) -> Result<()> {
-    let action = match app.last_archived.clone() {
+    let action = match app.last_archived() {
         Some(action) => action,
         None => return Err(anyhow!("No archived session to undo")),
     };
@@ -166,32 +130,15 @@ pub(crate) fn undo_last_archive(app: &mut App) -> Result<()> {
 
     fs::rename(&action.archived_path, &action.original_path)?;
 
-    app.messages_cache.remove(&action.row.id);
-
-    app.list.all_rows.push(action.row.clone());
-    sort_rows_by(
-        &mut app.list.all_rows,
-        app.list.sort_key,
-        app.list.sort_desc,
-    );
-
-    if app.list.search_query.is_empty() {
-        let include_row = match &app.list.filter_path {
-            Some(fp) => action.row.path == *fp,
-            None => true,
-        };
-        if include_row {
-            app.list.rows.push(action.row.clone());
-            sort_rows_by(&mut app.list.rows, app.list.sort_key, app.list.sort_desc);
-            app.rebuild_display_rows();
-            select_display_row_for_session(app, &action.row.id, &action.row.path);
-        }
-    } else {
+    let inserted_visible_row = app.insert_session_row(action.row.clone());
+    if inserted_visible_row {
+        select_display_row_for_session(app, &action.row.id, &action.row.path);
+    } else if !app.list.search_query.is_empty() {
         spawn_list_search(app);
     }
 
-    adjust_selection_after_change(app);
-    app.last_archived = None;
+    app.adjust_selection_after_change();
+    app.clear_last_archived();
 
     Ok(())
 }
@@ -240,28 +187,6 @@ fn require_claude_session(row: &RowItem, operation: &str) -> Result<()> {
         operation,
         row.harness
     ))
-}
-
-fn adjust_selection_after_change(app: &mut App) {
-    let row_count = app.list.display_rows.len();
-    if row_count == 0 {
-        app.list.selected = 0;
-        app.list.top = 0;
-        return;
-    }
-
-    if app.list.selected >= row_count {
-        app.list.selected = row_count - 1;
-    }
-
-    if app.list.top > app.list.selected {
-        app.list.top = app.list.selected;
-    }
-
-    let max_top = row_count.saturating_sub(1);
-    if app.list.top > max_top {
-        app.list.top = max_top;
-    }
 }
 
 #[cfg(test)]
