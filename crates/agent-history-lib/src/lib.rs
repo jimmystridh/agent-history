@@ -16,6 +16,8 @@
 //! }
 //! ```
 
+mod claude_tools;
+
 pub mod codex;
 pub mod error;
 pub mod factory;

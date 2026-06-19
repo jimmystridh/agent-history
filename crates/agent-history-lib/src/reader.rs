@@ -1,13 +1,13 @@
 use once_cell::sync::Lazy;
 use serde::Deserialize;
 use serde_json::Value;
-use similar::TextDiff;
 use std::cmp::Ordering;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
+use crate::claude_tools::{tool_use_message, tool_use_result_message};
 use crate::error::{HistoryError, Result};
 use crate::harness::Harness;
 
@@ -538,73 +538,8 @@ impl ChatReader {
                         if let Some(obj) = item.as_object() {
                             match obj.get("type").and_then(|x| x.as_str()) {
                                 Some("tool_use") => {
-                                    let name =
-                                        obj.get("name").and_then(|x| x.as_str()).unwrap_or("tool");
-                                    let mut pretty = String::new();
-                                    if let Some(inp) = obj.get("input").and_then(|x| x.as_object())
-                                    {
-                                        if name.eq_ignore_ascii_case("edit") {
-                                            let file_path = inp
-                                                .get("file_path")
-                                                .and_then(|x| x.as_str())
-                                                .unwrap_or("");
-                                            let old_s = inp
-                                                .get("old_string")
-                                                .and_then(|x| x.as_str())
-                                                .unwrap_or("");
-                                            let new_s = inp
-                                                .get("new_string")
-                                                .and_then(|x| x.as_str())
-                                                .unwrap_or("");
-                                            pretty.push_str(&format!("▶ Edit: {}\n\n", file_path));
-                                            if !old_s.is_empty() || !new_s.is_empty() {
-                                                let diff = TextDiff::from_lines(old_s, new_s);
-                                                pretty.push_str("```diff\n");
-                                                pretty.push_str("--- old\n");
-                                                pretty.push_str("+++ new\n");
-                                                for change in diff.iter_all_changes() {
-                                                    let sign = match change.tag() {
-                                                        similar::ChangeTag::Delete => '-',
-                                                        similar::ChangeTag::Insert => '+',
-                                                        similar::ChangeTag::Equal => ' ',
-                                                    };
-                                                    pretty.push(sign);
-                                                    pretty.push_str(change.value());
-                                                }
-                                                pretty.push_str("\n```\n");
-                                            }
-                                        } else {
-                                            pretty.push_str(&format!("▶ Tool: {}\n\n", name));
-                                            if let Some(cmd) =
-                                                inp.get("command").and_then(|x| x.as_str())
-                                            {
-                                                pretty.push_str("Command:\n");
-                                                pretty.push_str("```bash\n");
-                                                pretty.push_str(cmd);
-                                                pretty.push_str("\n```\n");
-                                            }
-                                            if let Some(desc) =
-                                                inp.get("description").and_then(|x| x.as_str())
-                                            {
-                                                pretty
-                                                    .push_str(&format!("Description: {}\n", desc));
-                                            }
-                                            for (k, v) in inp {
-                                                if k == "command" || k == "description" {
-                                                    continue;
-                                                }
-                                                pretty.push_str(&format!("{}: {}\n", k, v));
-                                            }
-                                        }
-                                    } else {
-                                        pretty.push_str(&format!("▶ Tool: {}\n", name));
-                                    }
-                                    if !pretty.trim().is_empty() {
-                                        msgs.push(Message {
-                                            role: "assistant".into(),
-                                            content: pretty,
-                                            model: None,
-                                        });
+                                    if let Some(message) = tool_use_message(obj) {
+                                        msgs.push(message);
                                         pushed_any = true;
                                     }
                                 }
@@ -653,31 +588,8 @@ impl ChatReader {
                         }
                     }
                     if let Some(tr) = v.get("toolUseResult").and_then(|x| x.as_object()) {
-                        let mut body = String::new();
-                        if let Some(out) = tr.get("stdout").and_then(|x| x.as_str()) {
-                            if !out.trim().is_empty() {
-                                body.push_str("Stdout:\n\n```");
-                                body.push('\n');
-                                body.push_str(out);
-                                body.push_str("\n```\n");
-                            }
-                        }
-                        if let Some(err) = tr.get("stderr").and_then(|x| x.as_str()) {
-                            if !err.trim().is_empty() {
-                                body.push_str("Stderr:\n\n```");
-                                body.push('\n');
-                                body.push_str(err);
-                                body.push_str("\n```\n");
-                            }
-                        }
-                        if !body.trim().is_empty() {
-                            let mut pretty = String::from("◀ Tool Result\n\n");
-                            pretty.push_str(&body);
-                            msgs.push(Message {
-                                role: "tool".into(),
-                                content: pretty,
-                                model: None,
-                            });
+                        if let Some(message) = tool_use_result_message(tr) {
+                            msgs.push(message);
                             pushed_any = true;
                         }
                     }
@@ -693,31 +605,8 @@ impl ChatReader {
                     }
                 } else {
                     if let Some(tr) = v.get("toolUseResult").and_then(|x| x.as_object()) {
-                        let mut body = String::new();
-                        if let Some(out) = tr.get("stdout").and_then(|x| x.as_str()) {
-                            if !out.trim().is_empty() {
-                                body.push_str("Stdout:\n\n```");
-                                body.push('\n');
-                                body.push_str(out);
-                                body.push_str("\n```\n");
-                            }
-                        }
-                        if let Some(err) = tr.get("stderr").and_then(|x| x.as_str()) {
-                            if !err.trim().is_empty() {
-                                body.push_str("Stderr:\n\n```");
-                                body.push('\n');
-                                body.push_str(err);
-                                body.push_str("\n```\n");
-                            }
-                        }
-                        if !body.trim().is_empty() {
-                            let mut pretty = String::from("◀ Tool Result\n\n");
-                            pretty.push_str(&body);
-                            msgs.push(Message {
-                                role: "tool".into(),
-                                content: pretty,
-                                model: None,
-                            });
+                        if let Some(message) = tool_use_result_message(tr) {
+                            msgs.push(message);
                         }
                     }
                     let content = extract_text(&mval).unwrap_or_default();
@@ -884,6 +773,41 @@ mod tests {
             assistant_msgs[0].content.trim(),
             "There are currently no Skills available."
         );
+    }
+
+    #[test]
+    fn parses_tool_use_result_stdout_and_stderr_once() {
+        let file = write_jsonl(&[
+            r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Ran command"}]},"toolUseResult":{"stdout":"hello","stderr":"warning"}}"#,
+        ]);
+
+        let (_, messages) = ChatReader::parse_conversation_file(file.path()).expect("parse file");
+        let tool_messages: Vec<_> = messages
+            .iter()
+            .filter(|message| message.role == "tool")
+            .collect();
+
+        assert_eq!(tool_messages.len(), 1, "expected one tool result message");
+        assert!(tool_messages[0].content.contains("Stdout:\n\n```\nhello"));
+        assert!(tool_messages[0].content.contains("Stderr:\n\n```\nwarning"));
+    }
+
+    #[test]
+    fn parses_tool_use_command_details() {
+        let file = write_jsonl(&[
+            r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","name":"Bash","input":{"command":"cargo test","description":"Run tests","cwd":"/tmp/project"}}]}}"#,
+        ]);
+
+        let (_, messages) = ChatReader::parse_conversation_file(file.path()).expect("parse file");
+        let assistant = messages
+            .iter()
+            .find(|message| message.role == "assistant")
+            .expect("assistant tool-use message");
+
+        assert!(assistant.content.contains("▶ Tool: Bash"));
+        assert!(assistant.content.contains("```bash\ncargo test\n```"));
+        assert!(assistant.content.contains("Description: Run tests"));
+        assert!(assistant.content.contains("cwd: \"/tmp/project\""));
     }
 
     #[test]

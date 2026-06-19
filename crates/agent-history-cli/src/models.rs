@@ -205,7 +205,7 @@ impl Formattable for SearchOutput {
                 out.push_str(&format!("\n> {}\n", context));
             }
 
-            out.push_str("\n");
+            out.push('\n');
         }
 
         Ok(out)

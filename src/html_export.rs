@@ -1,0 +1,156 @@
+use agent_history_lib::Message;
+use anyhow::Result;
+use pulldown_cmark::{html, Event, Options, Parser};
+use std::fs;
+use std::path::PathBuf;
+
+pub(crate) fn export_html(title: &str, cwd: &str, messages: &[Message]) -> Result<PathBuf> {
+    let mut body = String::new();
+    for message in messages {
+        let is_tool = message.role.contains("tool");
+        if is_tool {
+            let mut content = message.content.trim().to_string();
+            if let Some(rest) = content.strip_prefix("◀ Tool Result") {
+                content = rest.trim_start().to_string();
+            }
+
+            let lines = content.lines().count();
+            let escaped = esc(&content);
+            body.push_str(&format!(
+                "<section class=\"msg role-assistant\"><details><summary>Tool Result ({lines} lines)</summary><pre><code>{}</code></pre></details></section>",
+                escaped
+            ));
+        } else {
+            let role_title = if message.role == "user" {
+                "You".to_string()
+            } else {
+                message.model.clone().unwrap_or_else(|| "Agent".to_string())
+            };
+            let rendered = md_to_html(&message.content);
+            body.push_str(&format!(
+                "<section class=\"msg {}\"><h2>{}</h2><div class=\"content\">{}</div></section>",
+                if message.role == "user" {
+                    "role-user"
+                } else {
+                    "role-assistant"
+                },
+                esc(&role_title),
+                rendered
+            ));
+        }
+    }
+
+    let doc = format!("<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width, initial-scale=1'><title>{}</title><style>:root{{color-scheme:light dark}}body{{font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Helvetica,Arial,sans-serif;margin:0;padding:24px;line-height:1.6}}header{{position:sticky;top:0;background:var(--bg,#fff);padding:12px 0 16px 0}}h1{{margin:0 0 4px 0;font-size:20px}}.meta{{color:#666;font-size:12px;margin-bottom:12px}}.msg{{margin:14px 0;padding:12px;border-radius:8px;border:1px solid #ddd}}.role-user{{background:rgba(46,204,113,0.08)}}.role-assistant{{background:rgba(52,152,219,0.08)}}.msg h2{{margin:0 0 8px 0;font-size:14px}}pre,code{{font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, Liberation Mono, Courier New, monospace}}pre{{background:#111;color:#eee;padding:12px;border-radius:6px;overflow:auto}}.content p{{margin:0 0 10px}}.content ul,.content ol{{padding-left:22px}}.content blockquote{{margin:8px 0;padding-left:10px;border-left:3px solid #ccc;color:#555}}</style></head><body><header><h1>{}</h1><div class='meta'>Path: {}</div></header>{}</body></html>", esc(title), esc(title), esc(cwd), body);
+    let out_dir = std::env::current_dir()?.join("exports");
+    fs::create_dir_all(&out_dir)?;
+    let file = out_dir.join(export_filename(title));
+    fs::write(&file, doc)?;
+    Ok(file)
+}
+
+fn export_filename(title: &str) -> String {
+    format!("conversation-{}.html", safe_filename_component(title))
+}
+
+fn safe_filename_component(title: &str) -> String {
+    const MAX_CHARS: usize = 96;
+
+    let mut out = String::new();
+    let mut last_separator = false;
+    for ch in title.trim().chars() {
+        let mapped = if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_') {
+            ch
+        } else if ch.is_whitespace() {
+            '_'
+        } else {
+            '-'
+        };
+
+        let is_separator = matches!(mapped, '.' | '-' | '_');
+        if is_separator && last_separator {
+            continue;
+        }
+        out.push(mapped);
+        last_separator = is_separator;
+
+        if out.chars().count() >= MAX_CHARS {
+            break;
+        }
+    }
+
+    let trimmed = out.trim_matches(['.', '-', '_']).to_string();
+    if trimmed.is_empty() {
+        "untitled".to_string()
+    } else {
+        trimmed
+    }
+}
+
+fn esc(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+fn md_to_html(s: &str) -> String {
+    let mut opts = Options::empty();
+    opts.insert(Options::ENABLE_TABLES);
+    opts.insert(Options::ENABLE_FOOTNOTES);
+    opts.insert(Options::ENABLE_STRIKETHROUGH);
+    opts.insert(Options::ENABLE_TASKLISTS);
+    opts.insert(Options::ENABLE_SMART_PUNCTUATION);
+
+    let parser = Parser::new_ext(s, opts).map(|event| match event {
+        Event::Html(html) | Event::InlineHtml(html) => Event::Text(html),
+        event => event,
+    });
+    let mut buf = String::new();
+    html::push_html(&mut buf, parser);
+    buf
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn export_filename_keeps_readable_safe_titles() {
+        assert_eq!(
+            export_filename("abc def_123"),
+            "conversation-abc_def_123.html"
+        );
+    }
+
+    #[test]
+    fn export_filename_removes_path_separators_and_control_chars() {
+        assert_eq!(export_filename("../a/b\nc"), "conversation-a-b_c.html");
+    }
+
+    #[test]
+    fn export_filename_falls_back_for_empty_titles() {
+        assert_eq!(export_filename(" / "), "conversation-untitled.html");
+    }
+
+    #[test]
+    fn esc_escapes_html_heading_content() {
+        assert_eq!(esc("<model & \"x\">"), "&lt;model &amp; &quot;x&quot;&gt;");
+    }
+
+    #[test]
+    fn md_to_html_escapes_raw_html_blocks() {
+        let html = md_to_html("<script>alert('x')</script>");
+
+        assert!(!html.contains("<script>"));
+        assert!(html.contains("&lt;script&gt;alert"));
+    }
+
+    #[test]
+    fn md_to_html_escapes_inline_html() {
+        let html = md_to_html("hello <span>world</span>");
+
+        assert!(!html.contains("<span>"));
+        assert!(html.contains("&lt;span&gt;world&lt;/span&gt;"));
+    }
+}
