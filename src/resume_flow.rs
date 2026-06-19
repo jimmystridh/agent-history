@@ -1,4 +1,3 @@
-use agent_history_lib::Harness;
 use anyhow::Result;
 use std::path::Path;
 
@@ -20,7 +19,7 @@ pub(crate) fn handle_resume_request(
         return Ok(ResumeFlow::Continue);
     };
 
-    if is_droid_mission(app, harness, &session_id) {
+    if !supports_resume(app, &session_id) {
         eprintln!("Cannot resume a Droid mission (missions are autonomous).");
         return Ok(ResumeFlow::Redraw);
     }
@@ -50,15 +49,13 @@ pub(crate) fn handle_resume_request(
     }
 }
 
-fn is_droid_mission(app: &App, harness: Harness, session_id: &str) -> bool {
-    harness == Harness::Droid
-        && app
-            .list
-            .rows
-            .iter()
-            .find(|row| row.id == session_id)
-            .map(|row| row.is_mission)
-            .unwrap_or(false)
+fn supports_resume(app: &App, session_id: &str) -> bool {
+    app.list
+        .rows
+        .iter()
+        .find(|row| row.id == session_id)
+        .map(|row| row.kind.supports_resume())
+        .unwrap_or(true)
 }
 
 fn write_cd_file_if_requested(session_path: &str) {

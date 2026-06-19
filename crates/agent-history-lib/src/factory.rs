@@ -8,8 +8,10 @@ use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
 use crate::error::{HistoryError, Result};
+use crate::formatting::{parse_rfc3339_ms, single_line};
 use crate::harness::Harness;
 use crate::reader::{line_timestamp, ChatReader, ConversationMeta, Message};
+use crate::session::SessionKind;
 
 /// Reader for Factory Droid sessions and missions stored under `~/.factory`.
 pub struct FactoryReader {
@@ -166,7 +168,7 @@ impl FactoryReader {
                 summary,
                 custom_title: title,
                 updated_at: None,
-                is_mission: false,
+                kind: SessionKind::File,
             });
         }
         Ok(list)
@@ -222,7 +224,7 @@ impl FactoryReader {
                     .as_ref()
                     .and_then(|s| s.updated_at.as_deref())
                     .and_then(parse_rfc3339_ms),
-                is_mission: true,
+                kind: SessionKind::FactoryMission,
             });
         }
         Ok(list)
@@ -325,7 +327,7 @@ impl FactoryReader {
                 .as_ref()
                 .and_then(|s| s.updated_at.as_deref())
                 .and_then(parse_rfc3339_ms),
-            is_mission: true,
+            kind: SessionKind::FactoryMission,
         };
         Ok((meta, msgs))
     }
@@ -563,39 +565,6 @@ fn progress_event_to_message(v: &Value) -> Option<Message> {
     }
 }
 
-fn parse_rfc3339_ms(s: &str) -> Option<i64> {
-    chrono::DateTime::parse_from_rfc3339(s)
-        .ok()
-        .map(|dt| dt.timestamp_millis())
-}
-
-fn single_line(s: &str, max_chars: usize) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut last_space = false;
-    for ch in s.chars() {
-        if ch == '\n' || ch == '\r' {
-            if !last_space {
-                out.push(' ');
-                last_space = true;
-            }
-            continue;
-        }
-        if ch.is_whitespace() {
-            if !last_space {
-                out.push(' ');
-                last_space = true;
-            }
-        } else {
-            out.push(ch);
-            last_space = false;
-        }
-        if out.chars().count() >= max_chars {
-            break;
-        }
-    }
-    out.trim().to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -663,7 +632,7 @@ mod tests {
 
         let (meta, msgs) = FactoryReader::parse_mission(&mission_dir).unwrap();
         assert_eq!(meta.harness, Harness::Droid);
-        assert!(meta.is_mission);
+        assert_eq!(meta.kind, SessionKind::FactoryMission);
         assert_eq!(meta.path.as_deref(), Some("/tmp/proj"));
         assert!(meta.summary.as_deref().unwrap().contains("Restore thing"));
         assert!(!msgs.is_empty());

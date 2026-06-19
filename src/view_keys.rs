@@ -1,7 +1,8 @@
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyModifiers};
 
-use crate::app::{handle_picker_key, App, Mode};
+use crate::app::{handle_picker_key, App};
+use crate::app_state::Mode;
 use crate::commands::{execute_shared_command, SharedCommand};
 use crate::navigation::{refresh_view_after_tool_toggle, set_view_scroll};
 use crate::session_actions::repath_selected_session;

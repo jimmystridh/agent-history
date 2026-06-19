@@ -9,7 +9,9 @@ use walkdir::WalkDir;
 
 use crate::claude_tools::{tool_use_message, tool_use_result_message};
 use crate::error::{HistoryError, Result};
+use crate::formatting::normalize_role;
 use crate::harness::Harness;
+use crate::session::{SessionKind, SessionLocator};
 
 static HOME_DIR: Lazy<Option<PathBuf>> = Lazy::new(dirs::home_dir);
 
@@ -26,8 +28,17 @@ pub struct ConversationMeta {
     pub file: PathBuf,
     pub summary: Option<String>,
     pub custom_title: Option<String>,
-    /// True for Factory Droid missions (directory-based entries).
-    pub is_mission: bool,
+    pub kind: SessionKind,
+}
+
+impl ConversationMeta {
+    pub fn locator(&self) -> SessionLocator {
+        if self.kind == SessionKind::FactoryMission {
+            SessionLocator::factory_mission(self.id.clone(), self.file.clone())
+        } else {
+            SessionLocator::file_session(self.id.clone(), self.harness, self.file.clone())
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -167,17 +178,6 @@ fn extract_role(val: &Value) -> Option<String> {
         return Some(s.to_string());
     }
     None
-}
-
-fn normalize_role(role: &str) -> String {
-    let r = role.to_lowercase();
-    if r.contains("user") {
-        "user".into()
-    } else if r.contains("assistant") || r.contains("claude") || r.contains("ai") {
-        "assistant".into()
-    } else {
-        r
-    }
 }
 
 fn extract_metadata_fields(val: &Value) -> (Option<String>, Option<i64>) {
@@ -387,7 +387,7 @@ impl ChatReader {
                     summary,
                     custom_title,
                     updated_at: None,
-                    is_mission: false,
+                    kind: SessionKind::File,
                 });
             }
         }
@@ -676,43 +676,36 @@ impl ChatReader {
             summary,
             custom_title,
             updated_at: None,
-            is_mission: false,
+            kind: SessionKind::File,
         };
         Ok((meta, msgs))
     }
 
     pub fn earliest_message_time_ms<P: AsRef<Path>>(file: P) -> Option<i64> {
-        let f = File::open(file).ok()?;
-        let mut best: Option<i64> = None;
-        for line in BufReader::new(f).lines().map_while(std::result::Result::ok) {
-            let v: Value = serde_json::from_str(&line).ok()?;
-            let t = line_timestamp(&v);
-            if let Some(ti) = t {
-                best = Some(match best {
-                    Some(b) if b < ti => b,
-                    Some(b) => ti.min(b),
-                    None => ti,
-                });
-            }
-        }
-        best
+        scan_message_time(file, i64::min)
     }
 
     pub fn latest_message_time_ms<P: AsRef<Path>>(file: P) -> Option<i64> {
-        let f = File::open(file).ok()?;
-        let mut best: Option<i64> = None;
-        for line in BufReader::new(f).lines().map_while(std::result::Result::ok) {
-            let v: Value = serde_json::from_str(&line).ok()?;
-            let t = line_timestamp(&v);
-            if let Some(ti) = t {
-                best = Some(match best {
-                    Some(b) if b > ti => b,
-                    Some(_) | None => ti,
-                });
-            }
-        }
-        best
+        scan_message_time(file, i64::max)
     }
+}
+
+fn scan_message_time<P: AsRef<Path>>(file: P, choose: impl Fn(i64, i64) -> i64) -> Option<i64> {
+    let f = File::open(file).ok()?;
+    let mut best: Option<i64> = None;
+    for line in BufReader::new(f).lines().map_while(std::result::Result::ok) {
+        let Ok(v) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let Some(timestamp) = line_timestamp(&v) else {
+            continue;
+        };
+        best = Some(match best {
+            Some(current) => choose(current, timestamp),
+            None => timestamp,
+        });
+    }
+    best
 }
 
 impl Default for ChatReader {
@@ -840,5 +833,16 @@ mod tests {
             !ids.contains(&"junk".to_string()),
             "expected corrupt stub to be skipped"
         );
+    }
+
+    #[test]
+    fn timestamp_scans_skip_malformed_jsonl_lines() {
+        let file = write_jsonl(&["not-json", r#"{"timestamp":1}"#, "{", r#"{"timestamp":3}"#]);
+
+        assert_eq!(
+            ChatReader::earliest_message_time_ms(file.path()),
+            Some(1000)
+        );
+        assert_eq!(ChatReader::latest_message_time_ms(file.path()), Some(3000));
     }
 }

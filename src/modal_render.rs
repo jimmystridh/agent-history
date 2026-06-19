@@ -3,7 +3,8 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 
-use crate::app::{App, Mode, PickerKind};
+use crate::app::App;
+use crate::app_state::{Mode, PickerKind};
 use crate::rows::{RowItem, SortKey};
 use crate::theme;
 use crate::ui_format::format_time_with_seconds;
@@ -360,7 +361,7 @@ pub(crate) fn render_settings_modal(f: &mut ratatui::Frame, area: Rect, app: &Ap
 
 #[cfg(test)]
 mod tests {
-    use agent_history_lib::Harness;
+    use agent_history_lib::{Harness, SessionKind};
 
     use super::*;
 
@@ -368,7 +369,7 @@ mod tests {
         RowItem {
             id: "session-id".to_string(),
             harness: Harness::Claude,
-            is_mission: false,
+            kind: SessionKind::File,
             date_ms: 0,
             path: path.to_string(),
             first_msg: String::new(),

@@ -6,8 +6,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::error::{HistoryError, Result};
+use crate::formatting::{normalize_role, single_line};
 use crate::harness::Harness;
 use crate::reader::{ConversationMeta, Message};
+use crate::session::SessionKind;
 
 /// Reader for OpenCode sessions stored in the local SQLite database.
 pub struct OpenCodeReader {
@@ -101,7 +103,7 @@ impl OpenCodeReader {
                 summary,
                 custom_title,
                 updated_at: Some(time_updated),
-                is_mission: false,
+                kind: SessionKind::OpenCode,
             });
             // time_archived retained for future use.
             let _ = time_archived;
@@ -190,7 +192,7 @@ impl OpenCodeReader {
             summary,
             custom_title: None,
             updated_at: None,
-            is_mission: false,
+            kind: SessionKind::OpenCode,
         };
         Ok((meta, msgs))
     }
@@ -275,44 +277,6 @@ fn render_parts(parts: &[Value], role: &str) -> String {
         }
     }
     out.trim_end().to_string()
-}
-
-fn normalize_role(role: &str) -> String {
-    let r = role.to_lowercase();
-    if r.contains("user") {
-        "user".into()
-    } else if r.contains("assistant") || r.contains("agent") {
-        "assistant".into()
-    } else {
-        r
-    }
-}
-
-fn single_line(s: &str, max_chars: usize) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut last_space = false;
-    for ch in s.chars() {
-        if ch == '\n' || ch == '\r' {
-            if !last_space {
-                out.push(' ');
-                last_space = true;
-            }
-            continue;
-        }
-        if ch.is_whitespace() {
-            if !last_space {
-                out.push(' ');
-                last_space = true;
-            }
-        } else {
-            out.push(ch);
-            last_space = false;
-        }
-        if out.chars().count() >= max_chars {
-            break;
-        }
-    }
-    out.trim().to_string()
 }
 
 #[cfg(test)]

@@ -31,7 +31,7 @@ fn enrich(
         git_branch: index_entry.as_ref().and_then(|e| e.git_branch.clone()),
         created_at: conv.created_at,
         archived,
-        is_mission: conv.is_mission,
+        is_mission: conv.kind.is_factory_mission(),
     }
 }
 
@@ -49,16 +49,12 @@ pub fn execute(
         .collect();
 
     if args.archived && (filter.is_none() || filter == Some(Harness::Claude)) {
-        let archive_dir = agent_history_lib::archive_root_dir(history.claude_projects_dir());
-        if archive_dir.exists() {
-            let archive_reader = agent_history_lib::ChatReader::with_projects_dir(archive_dir);
-            let archived_convos: Vec<ConversationItem> = archive_reader
-                .list_conversations()?
-                .iter()
-                .map(|c| enrich(c, &mut cache, true))
-                .collect();
-            conversations.extend(archived_convos);
-        }
+        let archived_convos: Vec<ConversationItem> = history
+            .list_archived_sessions(filter)
+            .iter()
+            .map(|c| enrich(c, &mut cache, true))
+            .collect();
+        conversations.extend(archived_convos);
     }
 
     conversations.sort_by(|a, b| b.created_at.cmp(&a.created_at));

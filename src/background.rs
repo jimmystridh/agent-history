@@ -1,8 +1,7 @@
-use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
-use crate::rows::{sort_rows_by, RowItem, SortKey};
+use crate::rows::{load_missing_last_message_times, sort_rows_by, RowItem, SortKey};
 use crate::session_source::SessionSource;
 use crate::text_search::CaseInsensitiveQuery;
 
@@ -19,6 +18,7 @@ pub(crate) fn spawn_sort_worker(
 ) -> Receiver<WorkerResult<Vec<RowItem>>> {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
+        load_missing_last_message_times(&mut rows, key);
         sort_rows_by(&mut rows, key, desc);
         let _ = tx.send(WorkerResult {
             generation,
@@ -40,10 +40,7 @@ pub(crate) fn spawn_list_search_worker(
     thread::spawn(move || {
         let mut results: Vec<RowItem> = Vec::new();
         for row in all_rows {
-            let path = PathBuf::from(&row.file_path);
-            if let Ok(messages) =
-                source.get_messages_for(row.harness, row.is_mission, &row.id, &path)
-            {
+            if let Ok(messages) = source.get_messages_for(&row.locator()) {
                 if messages
                     .iter()
                     .any(|message| query.matches(&message.content))
@@ -52,6 +49,7 @@ pub(crate) fn spawn_list_search_worker(
                 }
             }
         }
+        load_missing_last_message_times(&mut results, key);
         sort_rows_by(&mut results, key, desc);
         let _ = tx.send(WorkerResult {
             generation,

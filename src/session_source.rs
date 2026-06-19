@@ -1,8 +1,8 @@
-use agent_history_lib::{archive_root_dir, AgentHistory, ChatReader, Harness, Message};
+use agent_history_lib::{AgentHistory, Harness, Message, SessionLocator, SessionScope};
 use anyhow::Result;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use crate::rows::{sort_rows_by, RowItem, SortKey};
+use crate::rows::{load_missing_last_message_times, sort_rows_by, RowItem, SortKey};
 
 #[derive(Clone, Debug)]
 pub(crate) enum SessionSource {
@@ -28,44 +28,42 @@ impl SessionSource {
     }
 
     pub(crate) fn list_rows(&self, key: SortKey, desc: bool) -> Vec<RowItem> {
-        let conversations = match self {
-            Self::Live {
-                claude_projects_dir,
-                harness_filter,
-            } => {
-                let history = AgentHistory::with_claude_projects_dir(claude_projects_dir.clone());
-                history.list_sessions(*harness_filter)
-            }
-            Self::Archive { base_projects_dir } => {
-                let archive_dir = archive_root_dir(base_projects_dir);
-                let reader = ChatReader::with_projects_dir(archive_dir);
-                reader.list_conversations().unwrap_or_default()
-            }
-        };
+        let history = self.history();
+        let conversations = history.list_sessions_in_scope(self.scope(), self.harness_filter());
 
         let mut rows: Vec<RowItem> = conversations.into_iter().map(RowItem::from_meta).collect();
+        load_missing_last_message_times(&mut rows, key);
         sort_rows_by(&mut rows, key, desc);
         rows
     }
 
-    pub(crate) fn get_messages_for(
-        &self,
-        harness: Harness,
-        is_mission: bool,
-        id: &str,
-        file_path: &Path,
-    ) -> Result<Vec<Message>> {
-        let history = match self {
+    pub(crate) fn get_messages_for(&self, locator: &SessionLocator) -> Result<Vec<Message>> {
+        Ok(self.history().get_messages_for(locator)?)
+    }
+
+    fn history(&self) -> AgentHistory {
+        match self {
             Self::Live {
                 claude_projects_dir,
                 ..
             } => AgentHistory::with_claude_projects_dir(claude_projects_dir.clone()),
             Self::Archive { base_projects_dir } => {
-                let archive_dir = archive_root_dir(base_projects_dir);
-                AgentHistory::with_claude_projects_dir(archive_dir)
+                AgentHistory::with_claude_projects_dir(base_projects_dir.clone())
             }
-        };
+        }
+    }
 
-        Ok(history.get_messages_for(harness, is_mission, id, file_path)?)
+    fn scope(&self) -> SessionScope {
+        match self {
+            Self::Live { .. } => SessionScope::Live,
+            Self::Archive { .. } => SessionScope::Archive,
+        }
+    }
+
+    fn harness_filter(&self) -> Option<Harness> {
+        match self {
+            Self::Live { harness_filter, .. } => *harness_filter,
+            Self::Archive { .. } => Some(Harness::Claude),
+        }
     }
 }

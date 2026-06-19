@@ -7,8 +7,10 @@ use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
 use crate::error::{HistoryError, Result};
+use crate::formatting::{parse_rfc3339_ms, single_line};
 use crate::harness::Harness;
 use crate::reader::{line_timestamp, ConversationMeta, Message};
+use crate::session::SessionKind;
 
 /// Reader for Codex CLI session rollouts stored under `~/.codex/sessions`.
 pub struct CodexReader {
@@ -153,7 +155,7 @@ impl CodexReader {
                 summary,
                 custom_title: git_branch,
                 updated_at: None,
-                is_mission: false,
+                kind: SessionKind::File,
             });
         }
         Ok(list)
@@ -355,7 +357,7 @@ impl CodexReader {
             summary,
             custom_title: None,
             updated_at: None,
-            is_mission: false,
+            kind: SessionKind::File,
         };
         Ok((meta, msgs))
     }
@@ -393,39 +395,6 @@ impl Default for CodexReader {
     fn default() -> Self {
         Self::new()
     }
-}
-
-fn parse_rfc3339_ms(s: &str) -> Option<i64> {
-    chrono::DateTime::parse_from_rfc3339(s)
-        .ok()
-        .map(|dt| dt.timestamp_millis())
-}
-
-fn single_line(s: &str, max_chars: usize) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut last_space = false;
-    for ch in s.chars() {
-        if ch == '\n' || ch == '\r' {
-            if !last_space {
-                out.push(' ');
-                last_space = true;
-            }
-            continue;
-        }
-        if ch.is_whitespace() {
-            if !last_space {
-                out.push(' ');
-                last_space = true;
-            }
-        } else {
-            out.push(ch);
-            last_space = false;
-        }
-        if out.chars().count() >= max_chars {
-            break;
-        }
-    }
-    out.trim().to_string()
 }
 
 #[cfg(test)]

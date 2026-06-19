@@ -17,10 +17,7 @@ pub fn execute(history: &AgentHistory, args: &UnarchiveArgs) -> Result<ActionOut
         return Err(anyhow::anyhow!("No archive directory found"));
     }
 
-    let archive_reader = agent_history_lib::ChatReader::with_projects_dir(archive_dir.clone());
-    let (meta, _) = archive_reader
-        .get_messages_by_id(&args.id)
-        .map_err(|_| anyhow::anyhow!("Archived session not found: {}", args.id))?;
+    let meta = super::archived_claude_meta(history, &args.id)?;
 
     let result = unarchive_session(&meta.file, &archive_dir, history.claude_projects_dir())?;
 

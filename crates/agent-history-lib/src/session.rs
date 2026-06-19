@@ -1,0 +1,72 @@
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+use crate::harness::Harness;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionKind {
+    File,
+    FactoryMission,
+    OpenCode,
+}
+
+impl SessionKind {
+    pub fn is_factory_mission(self) -> bool {
+        matches!(self, Self::FactoryMission)
+    }
+
+    pub fn supports_resume(self) -> bool {
+        !self.is_factory_mission()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SessionScope {
+    Live,
+    Archive,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionLocator {
+    ClaudeFile { id: String, file: PathBuf },
+    CodexFile { id: String, file: PathBuf },
+    FactorySession { id: String, file: PathBuf },
+    FactoryMission { id: String, file: PathBuf },
+    OpenCode { id: String, file: PathBuf },
+}
+
+impl SessionLocator {
+    pub fn file_session(id: String, harness: Harness, file: PathBuf) -> Self {
+        match harness {
+            Harness::Claude => Self::ClaudeFile { id, file },
+            Harness::Codex => Self::CodexFile { id, file },
+            Harness::Droid => Self::FactorySession { id, file },
+            Harness::Opencode => Self::OpenCode { id, file },
+        }
+    }
+
+    pub fn factory_mission(id: String, file: PathBuf) -> Self {
+        Self::FactoryMission { id, file }
+    }
+
+    pub fn id(&self) -> &str {
+        match self {
+            Self::ClaudeFile { id, .. }
+            | Self::CodexFile { id, .. }
+            | Self::FactorySession { id, .. }
+            | Self::FactoryMission { id, .. }
+            | Self::OpenCode { id, .. } => id,
+        }
+    }
+
+    pub fn file(&self) -> &PathBuf {
+        match self {
+            Self::ClaudeFile { file, .. }
+            | Self::CodexFile { file, .. }
+            | Self::FactorySession { file, .. }
+            | Self::FactoryMission { file, .. }
+            | Self::OpenCode { file, .. } => file,
+        }
+    }
+}

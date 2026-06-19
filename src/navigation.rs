@@ -5,7 +5,8 @@ use ratatui::layout::Rect;
 use ratatui::Terminal;
 use std::io;
 
-use crate::app::{App, Mode};
+use crate::app::App;
+use crate::app_state::Mode;
 use crate::message_format::render_message_lines;
 use crate::text_search::CaseInsensitiveQuery;
 use crate::ui_layout::{

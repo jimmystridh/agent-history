@@ -54,9 +54,7 @@ fn search_conversation(
     }
 
     if match_context.is_none() {
-        if let Ok(msgs) =
-            history.get_messages_for(conv.harness, conv.is_mission, &conv.id, &conv.file)
-        {
+        if let Ok(msgs) = history.get_messages_for(&conv.locator()) {
             for msg in &msgs {
                 if msg.content.to_lowercase().contains(query_lower) {
                     match_context = Some(truncate_around_match(&msg.content, query_lower, 80));
@@ -95,15 +93,11 @@ pub fn execute(
     }
 
     if args.archived && (filter.is_none() || filter == Some(Harness::Claude)) {
-        let archive_dir = agent_history_lib::archive_root_dir(history.claude_projects_dir());
-        if archive_dir.exists() {
-            let archive_reader = agent_history_lib::ChatReader::with_projects_dir(archive_dir);
-            for conv in archive_reader.list_conversations()? {
-                if let Some(result) =
-                    search_conversation(&conv, history, &mut cache, &query_lower, true)
-                {
-                    results.push(result);
-                }
+        for conv in history.list_archived_sessions(filter) {
+            if let Some(result) =
+                search_conversation(&conv, history, &mut cache, &query_lower, true)
+            {
+                results.push(result);
             }
         }
     }

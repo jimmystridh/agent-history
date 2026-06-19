@@ -1,4 +1,4 @@
-use agent_history_lib::{ChatReader, ConversationMeta, Harness};
+use agent_history_lib::{ChatReader, ConversationMeta, Harness, SessionKind, SessionLocator};
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -9,7 +9,7 @@ use crate::message_format::single_line_preview;
 pub(crate) struct RowItem {
     pub(crate) id: String,
     pub(crate) harness: Harness,
-    pub(crate) is_mission: bool,
+    pub(crate) kind: SessionKind,
     pub(crate) date_ms: i64,
     pub(crate) path: String,
     pub(crate) first_msg: String,
@@ -28,12 +28,21 @@ impl RowItem {
         Self {
             id: meta.id,
             harness: meta.harness,
-            is_mission: meta.is_mission,
+            kind: meta.kind,
             date_ms: meta.created_at.unwrap_or(0),
             path: meta.path.unwrap_or_default(),
             first_msg: summary_preview,
             file_path: meta.file.display().to_string(),
             last_msg_ms: meta.updated_at,
+        }
+    }
+
+    pub(crate) fn locator(&self) -> SessionLocator {
+        let file = PathBuf::from(&self.file_path);
+        if self.kind == SessionKind::FactoryMission {
+            SessionLocator::factory_mission(self.id.clone(), file)
+        } else {
+            SessionLocator::file_session(self.id.clone(), self.harness, file)
         }
     }
 }
@@ -166,16 +175,23 @@ pub(crate) fn sort_rows_by(rows: &mut [RowItem], key: SortKey, desc: bool) {
             }
         }
         SortKey::LastMsg => {
-            for row in rows.iter_mut() {
-                if row.last_msg_ms.is_none() {
-                    row.last_msg_ms = ChatReader::latest_message_time_ms(&row.file_path);
-                }
-            }
             if desc {
                 rows.sort_by_cached_key(|row| Reverse(row.last_msg_ms.unwrap_or(0)));
             } else {
                 rows.sort_by_cached_key(|row| row.last_msg_ms.unwrap_or(0));
             }
+        }
+    }
+}
+
+pub(crate) fn load_missing_last_message_times(rows: &mut [RowItem], key: SortKey) {
+    if key != SortKey::LastMsg {
+        return;
+    }
+
+    for row in rows {
+        if row.last_msg_ms.is_none() {
+            row.last_msg_ms = ChatReader::latest_message_time_ms(&row.file_path);
         }
     }
 }
@@ -188,7 +204,7 @@ mod tests {
         RowItem {
             id: id.to_string(),
             harness: Harness::Claude,
-            is_mission: false,
+            kind: SessionKind::File,
             date_ms,
             path: path.to_string(),
             first_msg: format!("preview {id}"),

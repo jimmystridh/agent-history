@@ -42,7 +42,7 @@ fn visible_preview_candidates(
 
 #[cfg(test)]
 mod tests {
-    use agent_history_lib::Harness;
+    use agent_history_lib::{Harness, SessionKind};
     use std::collections::HashSet;
 
     use super::*;
@@ -52,7 +52,7 @@ mod tests {
         RowItem {
             id: id.to_string(),
             harness: Harness::Claude,
-            is_mission: false,
+            kind: SessionKind::File,
             date_ms,
             path: path.to_string(),
             first_msg: String::new(),

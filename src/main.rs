@@ -1,4 +1,5 @@
 mod app;
+mod app_state;
 mod background;
 mod commands;
 mod config;
@@ -33,7 +34,8 @@ use crossterm::event::{self, Event, KeyEvent};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use app::{App, Mode};
+use app::App;
+use app_state::Mode;
 use first_message_preview::ensure_first_msgs;
 use list_keys::{handle_list_key, ListKeyOutcome};
 use modal_render::{
