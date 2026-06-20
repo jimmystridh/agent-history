@@ -8,6 +8,7 @@ pub mod rename;
 pub mod repath;
 pub mod search;
 pub mod show;
+pub mod transfer;
 pub mod unarchive;
 
 fn load_claude_meta(

@@ -1,11 +1,11 @@
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyModifiers};
 
-use crate::app::{handle_picker_key, App};
+use crate::app::{handle_picker_key, App, PickerAction};
 use crate::app_state::Mode;
 use crate::commands::{execute_shared_command, SharedCommand};
 use crate::navigation::{refresh_view_after_tool_toggle, set_view_scroll};
-use crate::session_actions::repath_selected_session;
+use crate::session_actions::{repath_selected_session, transfer_selected_session};
 use crate::terminal_session::AppTerminal;
 use crate::text_search::CaseInsensitiveQuery;
 use crate::ui_layout::view_visible_height;
@@ -17,7 +17,11 @@ pub(crate) fn handle_view_key(
     terminal: &mut AppTerminal,
 ) -> Result<()> {
     if app.modals.picker_kind.is_some() {
-        handle_picker_key(app, code);
+        if let Some(PickerAction::Transfer(target)) = handle_picker_key(app, code) {
+            if let Err(error) = transfer_selected_session(app, target) {
+                app.set_status_message(format!("Transfer failed: {}", error));
+            }
+        }
         return Ok(());
     }
 
@@ -30,6 +34,8 @@ pub(crate) fn handle_view_key(
         }
         return Ok(());
     }
+
+    app.clear_status_message();
 
     match code {
         KeyCode::Esc if app.modals.show_info => {

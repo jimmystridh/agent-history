@@ -1,12 +1,15 @@
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyModifiers};
 
-use crate::app::{handle_picker_key, spawn_fs_watcher, spawn_list_search, spawn_sort, App};
+use crate::app::{
+    handle_picker_key, spawn_fs_watcher, spawn_list_search, spawn_sort, App, PickerAction,
+};
 use crate::commands::{execute_shared_command, SharedCommand};
 use crate::config::{save_filter_pref, save_grouped_mode_pref, save_sort_prefs, save_watcher_pref};
 use crate::navigation::{adjust_list_window, open_selected_session};
 use crate::session_actions::{
     duplicate_selected_session, rename_selected_session, repath_selected_session,
+    transfer_selected_session,
 };
 use crate::terminal_session::AppTerminal;
 use crate::ui_layout::list_visible_height;
@@ -23,7 +26,11 @@ pub(crate) fn handle_list_key(
     terminal: &mut AppTerminal,
 ) -> Result<ListKeyOutcome> {
     if app.modals.picker_kind.is_some() {
-        handle_picker_key(app, code);
+        if let Some(PickerAction::Transfer(target)) = handle_picker_key(app, code) {
+            if let Err(error) = transfer_selected_session(app, target) {
+                app.set_status_message(format!("Transfer failed: {}", error));
+            }
+        }
         return Ok(ListKeyOutcome::Continue);
     }
 
@@ -36,6 +43,8 @@ pub(crate) fn handle_list_key(
         }
         return Ok(ListKeyOutcome::Continue);
     }
+
+    app.clear_status_message();
 
     match code {
         KeyCode::Char('c') if modifiers.contains(KeyModifiers::CONTROL) => {
@@ -106,6 +115,9 @@ pub(crate) fn handle_list_key(
             if let Err(err) = duplicate_selected_session(app) {
                 eprintln!("Failed to duplicate session: {}", err);
             }
+        }
+        KeyCode::Char('t') if !app.is_input_active() => {
+            app.open_transfer_picker();
         }
         KeyCode::Char('n') if !app.is_input_active() => {
             app.start_rename_selected();

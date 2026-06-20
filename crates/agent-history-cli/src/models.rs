@@ -230,3 +230,36 @@ impl Formattable for ActionOutput {
         Ok(out)
     }
 }
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TransferOutput {
+    pub action: String,
+    pub source_id: String,
+    pub new_id: String,
+    pub source_harness: Harness,
+    pub target_harness: Harness,
+    pub original_path: String,
+    pub new_path: String,
+    pub message_count: usize,
+}
+
+impl Formattable for TransferOutput {
+    fn format_markdown(&self) -> Result<String> {
+        let mut out = String::new();
+        out.push_str("# Transferred\n\n");
+        out.push_str(&format!("**Session:** {}\n", self.source_id));
+        out.push_str(&format!("**New session:** {}\n", self.new_id));
+        out.push_str(&format!(
+            "**From:** {} ({})\n",
+            self.source_harness.label(),
+            self.original_path
+        ));
+        out.push_str(&format!(
+            "**To:** {} ({})\n",
+            self.target_harness.label(),
+            self.new_path
+        ));
+        out.push_str(&format!("**Messages:** {}\n", self.message_count));
+        Ok(out)
+    }
+}

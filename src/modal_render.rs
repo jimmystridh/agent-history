@@ -137,6 +137,7 @@ pub(crate) fn render_help_modal(f: &mut ratatui::Frame, area: Rect, app: &App) {
     lines.push(shortcut_line("x", "Clear filters and search"));
     lines.push(shortcut_line("w", "Toggle filesystem watcher"));
     lines.push(shortcut_line("r", "Resume session in shell"));
+    lines.push(shortcut_line("t", "Transfer session to another harness"));
     lines.push(shortcut_line("a", "Archive/restore selected session"));
     lines.push(shortcut_line("A", "Toggle archive view"));
     lines.push(shortcut_line("d", "Duplicate selected session"));
@@ -218,6 +219,14 @@ pub(crate) fn render_picker_modal(f: &mut ratatui::Frame, area: Rect, app: &App)
                 ("OpenCode", current == 4),
             ];
             (" Harness ", opts)
+        }
+        PickerKind::Transfer => {
+            let opts = app
+                .transfer_targets_for_selected()
+                .into_iter()
+                .map(|target| (target.label(), false))
+                .collect();
+            (" Transfer To ", opts)
         }
     };
 

@@ -18,6 +18,9 @@ pub enum HistoryError {
     #[error("New path cannot be empty")]
     EmptyPath,
 
+    #[error("{0}")]
+    InvalidTransfer(String),
+
     #[error(transparent)]
     Io(#[from] std::io::Error),
 

@@ -217,10 +217,12 @@ pub(crate) fn render_list(f: &mut ratatui::Frame, area: Rect, app: &App) {
         format!(" Rename: {}_  — Enter save  Esc cancel", app.rename_query)
     } else if app.repath_input {
         format!(" Path: {}_  — Enter save  Esc cancel", app.repath_query)
+    } else if let Some(status) = &app.status_message {
+        format!(" {}  — ? help  q quit ", status)
     } else if app.list.grouped_mode {
-        format!(" ↑↓ move  Enter expand/open  ←→ collapse/expand  Tab flat  / search  s sort  H harness  e export  {}  A archive  ? help  q quit ", archive_action)
+        format!(" ↑↓ move  Enter expand/open  ←→ collapse/expand  Tab flat  / search  s sort  H harness  t transfer  e export  {}  A archive  ? help  q quit ", archive_action)
     } else {
-        format!(" ↑↓ move  Enter open  Tab grouped  f filter  H harness  / search  s sort  e export  n rename  {}  A archive  ? help  q quit ", archive_action)
+        format!(" ↑↓ move  Enter open  Tab grouped  f filter  H harness  / search  s sort  t transfer  e export  n rename  {}  A archive  ? help  q quit ", archive_action)
     };
     let footer = Paragraph::new(Line::from(Span::styled(
         footer_text,
@@ -265,6 +267,8 @@ pub(crate) fn render_view(f: &mut ratatui::Frame, area: Rect, app: &App) {
         format!(" /{}", app.view.search_query)
     } else if app.repath_input {
         format!(" Path: {}_  — Enter save  Esc cancel", app.repath_query)
+    } else if let Some(status) = &app.status_message {
+        format!(" {}  — q back ", status)
     } else if !app.view.search_query.is_empty() {
         if app.view.search_matches.is_empty() {
             format!(" 0/0 — / search — t tools — T expand — {} ", archive_action)

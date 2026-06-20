@@ -1,0 +1,552 @@
+use chrono::{SecondsFormat, TimeZone, Utc};
+use serde_json::{json, Value};
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::PathBuf;
+
+use crate::error::{HistoryError, Result};
+use crate::formatting::single_line;
+use crate::harness::Harness;
+use crate::paths::encode_path_to_dir_name;
+use crate::reader::{ConversationMeta, Message};
+use crate::writer::generate_uuid;
+
+/// `cli_version` stamped into transferred Codex `session_meta` records. Codex
+/// stores this verbatim in its thread index; it only needs to be a valid
+/// version string for the rollout to deserialize and become resumable.
+const CODEX_SESSION_CLI_VERSION: &str = "0.141.0";
+
+#[derive(Debug, Clone)]
+pub struct TransferRoots {
+    pub claude_projects_dir: PathBuf,
+    pub codex_sessions_dir: PathBuf,
+    pub droid_sessions_dir: PathBuf,
+}
+
+impl TransferRoots {
+    pub fn discover() -> Self {
+        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from(""));
+        Self {
+            claude_projects_dir: home.join(".claude").join("projects"),
+            codex_sessions_dir: home.join(".codex").join("sessions"),
+            droid_sessions_dir: home.join(".factory").join("sessions"),
+        }
+    }
+}
+
+impl Default for TransferRoots {
+    fn default() -> Self {
+        Self::discover()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct TransferResult {
+    pub original_id: String,
+    pub new_id: String,
+    pub source_harness: Harness,
+    pub target_harness: Harness,
+    pub original_path: PathBuf,
+    pub new_path: PathBuf,
+    pub message_count: usize,
+}
+
+pub fn transfer_session(
+    meta: &ConversationMeta,
+    messages: &[Message],
+    target_harness: Harness,
+) -> Result<TransferResult> {
+    transfer_session_with_roots(meta, messages, target_harness, &TransferRoots::discover())
+}
+
+pub fn transfer_session_with_roots(
+    meta: &ConversationMeta,
+    messages: &[Message],
+    target_harness: Harness,
+    roots: &TransferRoots,
+) -> Result<TransferResult> {
+    if meta.harness == target_harness {
+        return Err(HistoryError::InvalidTransfer(format!(
+            "source session is already a {} session",
+            target_harness.label()
+        )));
+    }
+
+    if target_harness == Harness::Opencode {
+        return Err(HistoryError::InvalidTransfer(
+            "transferring into OpenCode is not supported because OpenCode history is SQLite-backed"
+                .to_string(),
+        ));
+    }
+
+    if messages.is_empty() {
+        return Err(HistoryError::InvalidTransfer(
+            "cannot transfer a session with no messages".to_string(),
+        ));
+    }
+
+    let new_id = generate_uuid();
+    let cwd = meta.path.as_deref().unwrap_or("agent-history-transfer");
+    let created_ms = meta
+        .created_at
+        .unwrap_or_else(|| Utc::now().timestamp_millis());
+    let summary = transfer_summary(meta, messages);
+    let new_path = target_path(&new_id, cwd, created_ms, target_harness, roots)?;
+
+    if let Some(parent) = new_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    if new_path.exists() {
+        return Err(HistoryError::DestinationExists(new_path));
+    }
+
+    let mut file = File::create(&new_path)?;
+    match target_harness {
+        Harness::Claude => write_claude_jsonl(&mut file, &new_id, cwd, created_ms, messages)?,
+        Harness::Codex => write_codex_jsonl(&mut file, &new_id, cwd, created_ms, messages)?,
+        Harness::Droid => {
+            write_droid_jsonl(&mut file, &new_id, cwd, created_ms, &summary, messages)?
+        }
+        Harness::Opencode => unreachable!("OpenCode target rejected above"),
+    }
+
+    Ok(TransferResult {
+        original_id: meta.id.clone(),
+        new_id,
+        source_harness: meta.harness,
+        target_harness,
+        original_path: meta.file.clone(),
+        new_path,
+        message_count: messages.len(),
+    })
+}
+
+fn target_path(
+    new_id: &str,
+    cwd: &str,
+    created_ms: i64,
+    target_harness: Harness,
+    roots: &TransferRoots,
+) -> Result<PathBuf> {
+    match target_harness {
+        Harness::Claude => Ok(roots
+            .claude_projects_dir
+            .join(encode_path_to_dir_name(cwd))
+            .join(format!("{new_id}.jsonl"))),
+        Harness::Codex => {
+            let dt = timestamp(created_ms);
+            let day_dir = roots
+                .codex_sessions_dir
+                .join(dt.format("%Y").to_string())
+                .join(dt.format("%m").to_string())
+                .join(dt.format("%d").to_string());
+            let filename_time = dt.format("%Y-%m-%dT%H-%M-%S").to_string();
+            Ok(day_dir.join(format!("rollout-{filename_time}-{new_id}.jsonl")))
+        }
+        Harness::Droid => Ok(roots
+            .droid_sessions_dir
+            .join(encode_path_to_dir_name(cwd))
+            .join(format!("{new_id}.jsonl"))),
+        Harness::Opencode => Err(HistoryError::InvalidTransfer(
+            "transferring into OpenCode is not supported".to_string(),
+        )),
+    }
+}
+
+fn write_claude_jsonl(
+    file: &mut File,
+    new_id: &str,
+    cwd: &str,
+    created_ms: i64,
+    messages: &[Message],
+) -> Result<()> {
+    let mut parent_uuid: Option<String> = None;
+    for (index, message) in messages.iter().enumerate() {
+        let uuid = generate_uuid();
+        let role = claude_resume_role(&message.role);
+        let body = claude_message_body(message, role, &uuid);
+
+        write_line(
+            file,
+            json!({
+                "parentUuid": parent_uuid,
+                "isSidechain": false,
+                "userType": "external",
+                "cwd": cwd,
+                "sessionId": new_id,
+                "version": "2.1.0",
+                "gitBranch": "",
+                "type": role,
+                "message": body,
+                "uuid": uuid,
+                "timestamp": iso_timestamp(message_time(created_ms, index)),
+            }),
+        )?;
+        parent_uuid = Some(uuid);
+    }
+    Ok(())
+}
+
+fn write_codex_jsonl(
+    file: &mut File,
+    new_id: &str,
+    cwd: &str,
+    created_ms: i64,
+    messages: &[Message],
+) -> Result<()> {
+    // Codex resolves `codex resume <id>` against its `threads` SQLite index,
+    // which it populates by deserializing this `session_meta` record. A partial
+    // payload fails to parse and yields a degenerate (unresumable) thread row,
+    // so we emit the full schema Codex expects.
+    write_line(
+        file,
+        json!({
+            "timestamp": iso_timestamp(created_ms),
+            "type": "session_meta",
+            "payload": {
+                "id": new_id,
+                "timestamp": iso_timestamp(created_ms),
+                "cwd": cwd,
+                "originator": "codex_cli_rs",
+                "cli_version": CODEX_SESSION_CLI_VERSION,
+                "source": "cli",
+                "thread_source": "user",
+                "model_provider": "openai",
+                "git": null
+            }
+        }),
+    )?;
+
+    for (index, message) in messages.iter().enumerate() {
+        let role = normalized_message_role(&message.role);
+        let content_type = if role == "user" {
+            "input_text"
+        } else {
+            "output_text"
+        };
+        write_line(
+            file,
+            json!({
+                "timestamp": iso_timestamp(message_time(created_ms, index)),
+                "type": "response_item",
+                "payload": {
+                    "type": "message",
+                    "role": role,
+                    "content": [
+                        {
+                            "type": content_type,
+                            "text": message.content
+                        }
+                    ]
+                }
+            }),
+        )?;
+    }
+    Ok(())
+}
+
+fn write_droid_jsonl(
+    file: &mut File,
+    new_id: &str,
+    cwd: &str,
+    created_ms: i64,
+    summary: &str,
+    messages: &[Message],
+) -> Result<()> {
+    write_line(
+        file,
+        json!({
+            "type": "session_start",
+            "id": new_id,
+            "cwd": cwd,
+            "title": summary,
+            "timestamp": iso_timestamp(created_ms)
+        }),
+    )?;
+
+    for (index, message) in messages.iter().enumerate() {
+        write_line(
+            file,
+            json!({
+                "type": "message",
+                "timestamp": iso_timestamp(message_time(created_ms, index)),
+                "message": {
+                    "role": normalized_message_role(&message.role),
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": message.content
+                        }
+                    ]
+                }
+            }),
+        )?;
+    }
+    Ok(())
+}
+
+fn transfer_summary(meta: &ConversationMeta, messages: &[Message]) -> String {
+    meta.summary
+        .as_deref()
+        .map(|summary| single_line(summary, 240))
+        .filter(|summary| !summary.is_empty())
+        .or_else(|| {
+            messages
+                .iter()
+                .find(|message| message.role == "user" && !message.content.trim().is_empty())
+                .map(|message| single_line(&message.content, 240))
+        })
+        .unwrap_or_else(|| format!("Transferred from {} {}", meta.harness.badge(), meta.id))
+}
+
+fn normalized_message_role(role: &str) -> &'static str {
+    match role {
+        "user" => "user",
+        "tool" => "tool",
+        _ => "assistant",
+    }
+}
+
+fn claude_resume_role(role: &str) -> &'static str {
+    match role {
+        "assistant" => "assistant",
+        _ => "user",
+    }
+}
+
+fn claude_message_body(message: &Message, role: &str, uuid: &str) -> Value {
+    if role == "assistant" {
+        json!({
+            "model": message
+                .model
+                .as_deref()
+                .unwrap_or("claude-sonnet-4-5-20250929"),
+            "id": format!("msg_{}", uuid.replace('-', "")),
+            "type": "message",
+            "role": "assistant",
+            "content": [
+                {
+                    "type": "text",
+                    "text": message.content
+                }
+            ],
+            "stop_reason": null,
+            "stop_sequence": null,
+            "usage": {
+                "input_tokens": 0,
+                "output_tokens": 0
+            }
+        })
+    } else {
+        let content = if message.role == "tool" {
+            format!(
+                "Tool output from transferred session:\n\n{}",
+                message.content
+            )
+        } else {
+            message.content.clone()
+        };
+        json!({
+            "role": "user",
+            "content": content
+        })
+    }
+}
+
+fn write_line(file: &mut File, value: serde_json::Value) -> Result<()> {
+    writeln!(file, "{}", value)?;
+    Ok(())
+}
+
+fn message_time(created_ms: i64, index: usize) -> i64 {
+    created_ms.saturating_add(index as i64 + 1)
+}
+
+fn iso_timestamp(ms: i64) -> String {
+    timestamp(ms).to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+fn timestamp(ms: i64) -> chrono::DateTime<Utc> {
+    Utc.timestamp_millis_opt(ms)
+        .single()
+        .unwrap_or_else(Utc::now)
+}
+
+#[cfg(test)]
+mod tests {
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::{CodexReader, ConversationMeta, FactoryReader, SessionKind};
+
+    fn meta(harness: Harness, file: PathBuf) -> ConversationMeta {
+        ConversationMeta {
+            id: "source-session".to_string(),
+            harness,
+            path: Some("/work/app".to_string()),
+            created_at: Some(1_700_000_000_000),
+            updated_at: None,
+            file,
+            summary: Some("Source summary".to_string()),
+            custom_title: None,
+            kind: SessionKind::File,
+        }
+    }
+
+    fn messages() -> Vec<Message> {
+        vec![
+            Message::new("user", "hello"),
+            Message::new("assistant", "hi").with_model("gpt-test"),
+            Message::new("tool", "tool output"),
+        ]
+    }
+
+    fn roots(temp: &TempDir) -> TransferRoots {
+        TransferRoots {
+            claude_projects_dir: temp.path().join("claude-projects"),
+            codex_sessions_dir: temp.path().join("codex-sessions"),
+            droid_sessions_dir: temp.path().join("factory-sessions"),
+        }
+    }
+
+    #[test]
+    fn transfers_claude_session_to_codex_rollout() {
+        let temp = TempDir::new().expect("temp dir");
+        let source_file = temp.path().join("source.jsonl");
+        let source = meta(Harness::Claude, source_file);
+
+        let result =
+            transfer_session_with_roots(&source, &messages(), Harness::Codex, &roots(&temp))
+                .expect("transfer");
+
+        assert_eq!(result.source_harness, Harness::Claude);
+        assert_eq!(result.target_harness, Harness::Codex);
+        assert!(result.new_path.exists());
+        assert!(result
+            .new_path
+            .strip_prefix(temp.path().join("codex-sessions"))
+            .is_ok());
+
+        // Codex resolves `resume` from a thread index it builds by parsing
+        // session_meta, so the payload must carry the full schema.
+        let raw = std::fs::read_to_string(&result.new_path).expect("read codex transfer");
+        let session_meta: Value = serde_json::from_str(raw.lines().next().expect("session_meta"))
+            .expect("valid session_meta json");
+        let payload = &session_meta["payload"];
+        assert_eq!(payload["id"], result.new_id);
+        assert_eq!(payload["cwd"], "/work/app");
+        assert_eq!(payload["source"], "cli");
+        assert_eq!(payload["model_provider"], "openai");
+        assert!(payload["cli_version"]
+            .as_str()
+            .is_some_and(|v| !v.is_empty()));
+        assert!(payload.get("originator").is_some());
+
+        let (meta, parsed) = CodexReader::parse_file(&result.new_path).expect("parse codex");
+        assert_eq!(meta.harness, Harness::Codex);
+        assert_eq!(meta.id, result.new_id);
+        assert_eq!(meta.path.as_deref(), Some("/work/app"));
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(parsed[0].role, "user");
+        assert_eq!(parsed[0].content, "hello");
+        assert_eq!(parsed[1].role, "assistant");
+        assert_eq!(parsed[1].content, "hi");
+        assert_eq!(parsed[2].role, "tool");
+        assert_eq!(parsed[2].content, "tool output");
+    }
+
+    #[test]
+    fn transfers_codex_session_to_claude_jsonl() {
+        let temp = TempDir::new().expect("temp dir");
+        let source_file = temp.path().join("source.jsonl");
+        let source = meta(Harness::Codex, source_file);
+
+        let result =
+            transfer_session_with_roots(&source, &messages(), Harness::Claude, &roots(&temp))
+                .expect("transfer");
+
+        assert!(result.new_path.exists());
+        assert!(result
+            .new_path
+            .strip_prefix(temp.path().join("claude-projects"))
+            .is_ok());
+
+        let (meta, parsed) =
+            crate::ChatReader::parse_conversation_file(&result.new_path).expect("parse claude");
+        assert_eq!(meta.harness, Harness::Claude);
+        assert_eq!(meta.path.as_deref(), Some("/work/app"));
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(parsed[0].role, "user");
+        assert_eq!(parsed[1].role, "assistant");
+        assert_eq!(parsed[2].role, "user");
+        assert!(parsed[2].content.contains("Tool output"));
+
+        let raw = std::fs::read_to_string(&result.new_path).expect("read claude transfer");
+        let records: Vec<Value> = raw
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("valid jsonl record"))
+            .collect();
+        assert_eq!(records.len(), 3);
+        assert_eq!(records[0]["type"], "user");
+        assert_eq!(records[0]["sessionId"], result.new_id);
+        assert_eq!(records[0]["cwd"], "/work/app");
+        assert!(records[0]["uuid"]
+            .as_str()
+            .is_some_and(|uuid| !uuid.is_empty()));
+        assert!(records[0]["parentUuid"].is_null());
+        assert_eq!(records[1]["type"], "assistant");
+        assert_eq!(records[1]["parentUuid"], records[0]["uuid"]);
+        assert_eq!(records[1]["message"]["role"], "assistant");
+    }
+
+    #[test]
+    fn transfers_claude_session_to_droid_jsonl() {
+        let temp = TempDir::new().expect("temp dir");
+        let source_file = temp.path().join("source.jsonl");
+        let source = meta(Harness::Claude, source_file);
+
+        let result =
+            transfer_session_with_roots(&source, &messages(), Harness::Droid, &roots(&temp))
+                .expect("transfer");
+
+        assert!(result.new_path.exists());
+        assert!(result
+            .new_path
+            .strip_prefix(temp.path().join("factory-sessions"))
+            .is_ok());
+
+        let (meta, parsed) =
+            FactoryReader::parse_session_file(&result.new_path).expect("parse droid");
+        assert_eq!(meta.harness, Harness::Droid);
+        assert_eq!(meta.path.as_deref(), Some("/work/app"));
+        assert_eq!(meta.summary.as_deref(), Some("Source summary"));
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(parsed[0].role, "user");
+        assert_eq!(parsed[1].role, "assistant");
+        assert_eq!(parsed[2].role, "tool");
+    }
+
+    #[test]
+    fn rejects_same_harness_transfer() {
+        let temp = TempDir::new().expect("temp dir");
+        let source = meta(Harness::Claude, temp.path().join("source.jsonl"));
+
+        let error =
+            transfer_session_with_roots(&source, &messages(), Harness::Claude, &roots(&temp))
+                .expect_err("same-harness transfer should fail");
+
+        assert!(error.to_string().contains("already a Claude Code session"));
+    }
+
+    #[test]
+    fn rejects_opencode_transfer_target() {
+        let temp = TempDir::new().expect("temp dir");
+        let source = meta(Harness::Claude, temp.path().join("source.jsonl"));
+
+        let error =
+            transfer_session_with_roots(&source, &messages(), Harness::Opencode, &roots(&temp))
+                .expect_err("opencode target should fail");
+
+        assert!(error.to_string().contains("OpenCode"));
+    }
+}

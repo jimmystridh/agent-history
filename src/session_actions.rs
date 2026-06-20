@@ -1,6 +1,7 @@
 use agent_history_lib::{
     archive_root_dir, archive_session, duplicate_session, rename_session as lib_rename_session,
-    repath_session as lib_repath_session, unarchive_session, Harness,
+    repath_session as lib_repath_session, transfer_session_with_roots, unarchive_session,
+    ConversationMeta, Harness, SessionKind, TransferRoots,
 };
 use anyhow::{anyhow, Result};
 use std::fs;
@@ -60,6 +61,51 @@ pub(crate) fn duplicate_selected_session(app: &mut App) -> Result<()> {
     duplicate_session(&original_path, summary).map_err(|e| anyhow!("{}", e))?;
 
     spawn_full_refresh(app);
+
+    Ok(())
+}
+
+pub(crate) fn transfer_selected_session(app: &mut App, target_harness: Harness) -> Result<()> {
+    let selected_row = selected_conversation(app, "transfer")?;
+    let messages = app
+        .load_messages_for_row(&selected_row)
+        .ok_or_else(|| anyhow!("Failed to load selected session messages"))?;
+    let meta = meta_from_row(&selected_row);
+    let mut roots = TransferRoots::discover();
+    roots.claude_projects_dir = app.base_projects_dir().clone();
+
+    let result = transfer_session_with_roots(&meta, &messages, target_harness, &roots)
+        .map_err(|error| anyhow!("{}", error))?;
+    let new_row = RowItem {
+        id: result.new_id.clone(),
+        harness: result.target_harness,
+        kind: SessionKind::File,
+        date_ms: meta.created_at.unwrap_or(selected_row.date_ms),
+        path: selected_row.path.clone(),
+        first_msg: selected_row.first_msg.clone(),
+        file_path: result.new_path.display().to_string(),
+        last_msg_ms: None,
+    };
+
+    let target_is_visible = !app.is_viewing_archive()
+        && app
+            .harness_filter()
+            .is_none_or(|filter| filter == result.target_harness);
+    if target_is_visible {
+        let inserted_visible_row = app.insert_session_row(new_row);
+        if inserted_visible_row {
+            select_display_row_for_session(app, &result.new_id, &selected_row.path);
+        } else if !app.list.search_query.is_empty() {
+            spawn_list_search(app);
+        }
+    }
+
+    app.set_status_message(format!(
+        "Transferred {} to {} as {}",
+        selected_row.id,
+        result.target_harness.label(),
+        result.new_id
+    ));
 
     Ok(())
 }
@@ -174,6 +220,20 @@ fn selected_conversation(app: &App, action: &str) -> Result<RowItem> {
             .ok_or_else(|| anyhow!("Selected session is missing from visible rows")),
         Some(DisplayRow::Group { .. }) => Err(anyhow!("Cannot {} a group header", action)),
         None => Err(anyhow!("No session selected")),
+    }
+}
+
+fn meta_from_row(row: &RowItem) -> ConversationMeta {
+    ConversationMeta {
+        id: row.id.clone(),
+        harness: row.harness,
+        path: (!row.path.is_empty()).then(|| row.path.clone()),
+        created_at: (row.date_ms != 0).then_some(row.date_ms),
+        updated_at: row.last_msg_ms,
+        file: PathBuf::from(&row.file_path),
+        summary: (!row.first_msg.is_empty()).then(|| row.first_msg.clone()),
+        custom_title: None,
+        kind: row.kind,
     }
 }
 

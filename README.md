@@ -33,6 +33,7 @@ searching, and mutating supported sessions.
 - Session info, settings, and picker modals
 - HTML export with readable styling and collapsed tool results
 - Claude Code session mutations: rename, archive, unarchive, duplicate, and repath
+- Transfer sessions into another file-backed harness format
 - Resume sessions in the original working directory
 - `ah` CLI with Markdown, JSON, and TOON output
 
@@ -118,6 +119,7 @@ List view:
 | `A` | Toggle archive view |
 | `u` | Undo last archive or restore |
 | `d` | Duplicate selected Claude Code session |
+| `t` | Transfer selected session to another harness format |
 | `r` | Resume selected session |
 | `e` | Export selected session to HTML |
 | `f` | Filter by selected path |
@@ -164,6 +166,9 @@ ah show <session-id>
 # Search summaries and transcript content
 ah search "database migration"
 
+# Copy a Claude Code session into Codex history format
+ah --harness claude transfer <session-id> --to codex
+
 # Emit JSON or TOON instead of Markdown
 ah --format json search "panic"
 ah --format toon list
@@ -178,6 +183,10 @@ ah unarchive <session-id>
 ah duplicate <session-id>
 ah repath <session-id> /path/to/project
 ```
+
+Transfer targets currently supported by `ah transfer` are `claude`, `codex`,
+and `droid`. OpenCode can be used as a source, but writing into OpenCode is not
+supported because its history is stored in SQLite.
 
 Use `ah --help` or `ah <command> --help` for the full command surface.
 

@@ -180,4 +180,5 @@ impl WorkerState {
 pub(crate) enum PickerKind {
     Sort,
     Harness,
+    Transfer,
 }

@@ -6,7 +6,7 @@ use agent_history_lib::{AgentHistory, Harness};
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 
-use commands::{archive, duplicate, list, rename, repath, search, show, unarchive};
+use commands::{archive, duplicate, list, rename, repath, search, show, transfer, unarchive};
 use output::{Formattable, OutputFormat};
 
 #[derive(Parser)]
@@ -58,6 +58,9 @@ enum Commands {
     /// Search conversations by content or summary
     Search(search::SearchArgs),
 
+    /// Copy a session into another harness's history format
+    Transfer(transfer::TransferArgs),
+
     /// Rename a session (update summary) — Claude Code only
     Rename(rename::RenameArgs),
 
@@ -83,6 +86,9 @@ fn main() -> Result<()> {
         Commands::List(args) => list::execute(&history, filter, args)?.format(cli.format)?,
         Commands::Show(args) => show::execute(&history, filter, args)?.format(cli.format)?,
         Commands::Search(args) => search::execute(&history, filter, args)?.format(cli.format)?,
+        Commands::Transfer(args) => {
+            transfer::execute(&history, filter, args)?.format(cli.format)?
+        }
         Commands::Rename(args) => rename::execute(&history, args)?.format(cli.format)?,
         Commands::Archive(args) => archive::execute(&history, args)?.format(cli.format)?,
         Commands::Unarchive(args) => unarchive::execute(&history, args)?.format(cli.format)?,

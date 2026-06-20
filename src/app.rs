@@ -38,6 +38,7 @@ pub(crate) struct App {
     pub(crate) workers: WorkerState,
     pub(crate) modals: ModalState,
     pub(crate) resume_session_request: Option<(Harness, String, String)>,
+    pub(crate) status_message: Option<String>,
     first_msg_tx: Option<Sender<FirstMsgRequest>>,
     first_msg_rx: Option<Receiver<FirstMsgResult>>,
     first_msg_pending: HashSet<String>,
@@ -87,6 +88,7 @@ impl App {
             workers: WorkerState::new(watch_pref, ping_rx),
             modals: ModalState::new(claude_command_pref.clone(), quit_after_launch_pref),
             resume_session_request: None,
+            status_message: None,
             first_msg_tx: Some(first_msg_tx.clone()),
             first_msg_rx: first_msg_rx_opt.take(),
             first_msg_pending: HashSet::new(),
@@ -297,6 +299,14 @@ impl App {
 
     pub(crate) fn set_last_archived(&mut self, action: ArchivedAction) {
         self.last_archived = Some(action);
+    }
+
+    pub(crate) fn set_status_message(&mut self, message: impl Into<String>) {
+        self.status_message = Some(message.into());
+    }
+
+    pub(crate) fn clear_status_message(&mut self) {
+        self.status_message = None;
     }
 
     pub(crate) fn last_archived(&self) -> Option<ArchivedAction> {
@@ -674,7 +684,27 @@ impl App {
         };
     }
 
-    pub(crate) fn confirm_picker(&mut self) {
+    pub(crate) fn open_transfer_picker(&mut self) {
+        if self.selected_conversation().is_none() {
+            return;
+        }
+        self.modals.picker_kind = Some(PickerKind::Transfer);
+        self.modals.picker_selected = 0;
+    }
+
+    pub(crate) fn transfer_targets_for_selected(&self) -> Vec<Harness> {
+        self.selected_conversation()
+            .map(|row| transfer_targets_for_harness(row.harness))
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn selected_transfer_target(&self) -> Option<Harness> {
+        self.transfer_targets_for_selected()
+            .get(self.modals.picker_selected)
+            .copied()
+    }
+
+    pub(crate) fn confirm_picker(&mut self) -> Option<PickerAction> {
         match self.modals.picker_kind {
             Some(PickerKind::Sort) => {
                 let new_key = match self.modals.picker_selected {
@@ -702,9 +732,15 @@ impl App {
                     self.reload_unified();
                 }
             }
+            Some(PickerKind::Transfer) => {
+                let target = self.selected_transfer_target();
+                self.modals.picker_kind = None;
+                return target.map(PickerAction::Transfer);
+            }
             None => {}
         }
         self.modals.picker_kind = None;
+        None
     }
 
     pub(crate) fn close_picker(&mut self) {
@@ -715,6 +751,7 @@ impl App {
         match self.modals.picker_kind {
             Some(PickerKind::Sort) => 3,
             Some(PickerKind::Harness) => 5,
+            Some(PickerKind::Transfer) => self.transfer_targets_for_selected().len(),
             None => 0,
         }
     }
@@ -747,16 +784,28 @@ impl App {
     }
 }
 
-pub(crate) fn handle_picker_key(app: &mut App, code: KeyCode) {
+pub(crate) enum PickerAction {
+    Transfer(Harness),
+}
+
+pub(crate) fn handle_picker_key(app: &mut App, code: KeyCode) -> Option<PickerAction> {
     match code {
         KeyCode::Esc => app.close_picker(),
-        KeyCode::Enter => app.confirm_picker(),
+        KeyCode::Enter => return app.confirm_picker(),
         KeyCode::Up => app.move_picker(-1),
         KeyCode::Down => app.move_picker(1),
         KeyCode::Char('k') => app.move_picker(-1),
         KeyCode::Char('j') => app.move_picker(1),
         _ => {}
     }
+    None
+}
+
+fn transfer_targets_for_harness(source: Harness) -> Vec<Harness> {
+    [Harness::Claude, Harness::Codex, Harness::Droid]
+        .into_iter()
+        .filter(|target| *target != source)
+        .collect()
 }
 
 pub(crate) fn spawn_sort(app: &mut App) {
@@ -802,4 +851,21 @@ pub(crate) fn apply_sort(app: &mut App) {
 
 pub(crate) fn spawn_fs_watcher(app: &mut App) {
     app.workers.fs_ping_rx = spawn_project_watcher(&app.projects_dir);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transfer_targets_exclude_source_harness() {
+        assert_eq!(
+            transfer_targets_for_harness(Harness::Claude),
+            vec![Harness::Codex, Harness::Droid]
+        );
+        assert_eq!(
+            transfer_targets_for_harness(Harness::Opencode),
+            vec![Harness::Claude, Harness::Codex, Harness::Droid]
+        );
+    }
 }

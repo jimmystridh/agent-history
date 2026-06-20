@@ -28,6 +28,7 @@ pub mod opencode;
 pub mod paths;
 pub mod reader;
 pub mod session;
+pub mod transfer;
 pub mod unified;
 pub mod writer;
 
@@ -44,6 +45,7 @@ pub use reader::{
     short_path, sort_conversations_by_earliest, ChatReader, ConversationMeta, Message,
 };
 pub use session::{SessionKind, SessionLocator, SessionScope};
+pub use transfer::{transfer_session, transfer_session_with_roots, TransferResult, TransferRoots};
 pub use unified::AgentHistory;
 pub use writer::{
     archive_session, duplicate_session, generate_uuid, rename_session, repath_session,
