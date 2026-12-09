@@ -22,6 +22,7 @@ pub(crate) struct ClaudeHeader {
 
 /// Feeds JSONL lines one at a time so the same parser serves full loads and
 /// appended-bytes live tailing.
+#[derive(Debug, Clone)]
 pub(crate) struct ClaudeParser {
     builder: TranscriptBuilder,
     session_file: PathBuf,
@@ -103,6 +104,11 @@ impl ClaudeParser {
         }
         self.flush_stream();
         self.read_message(&v);
+    }
+
+    /// The Transcript so far, leaving the parser ready for more lines.
+    pub fn snapshot(&self) -> Transcript {
+        self.clone().finish().1
     }
 
     pub fn finish(mut self) -> (ClaudeHeader, Transcript) {

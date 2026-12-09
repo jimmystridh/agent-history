@@ -289,7 +289,7 @@ fn non_empty_text(part: &Part) -> Option<&str> {
 }
 
 /// Accumulates Parts into Turns, merging consecutive Parts of the same role.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct TranscriptBuilder {
     transcript: Transcript,
 }

@@ -82,3 +82,43 @@ fn projects_collapse_subdirectories_and_worktrees() {
         &top[..top.len().min(8)]
     );
 }
+
+#[test]
+#[ignore]
+fn tailing_the_newest_claude_session_costs_only_new_bytes() {
+    use agent_history_lib::TailChange;
+    use std::time::{Duration, Instant};
+    let history = AgentHistory::new();
+    let newest = history
+        .list_sessions(Some(Harness::Claude))
+        .into_iter()
+        .max_by_key(|meta| {
+            std::fs::metadata(&meta.file)
+                .and_then(|m| m.modified())
+                .ok()
+        })
+        .expect("a claude session");
+    let started = Instant::now();
+    let mut tail = history.tail(&newest.locator()).expect("tail");
+    let opened = started.elapsed();
+    let mut changes = Vec::new();
+    for _ in 0..6 {
+        std::thread::sleep(Duration::from_millis(500));
+        let poll = Instant::now();
+        let change = tail.poll(&history).expect("poll");
+        changes.push((change, poll.elapsed()));
+    }
+    println!(
+        "{} ({} bytes): open {:?}, {} turns; polls {:?}",
+        newest.file.display(),
+        std::fs::metadata(&newest.file)
+            .map(|m| m.len())
+            .unwrap_or(0),
+        opened,
+        tail.transcript().turns.len(),
+        changes
+    );
+    assert!(changes
+        .iter()
+        .all(|(change, _)| *change != TailChange::Reloaded));
+}

@@ -21,6 +21,7 @@ pub(crate) struct CodexHeader {
     pub git_branch: Option<String>,
 }
 
+#[derive(Debug, Clone)]
 pub(crate) struct CodexParser {
     items: TranscriptBuilder,
     legacy: TranscriptBuilder,
@@ -77,6 +78,11 @@ impl CodexParser {
             ("response_item", _) => self.read_response_item(payload_type, payload, timestamp_ms),
             _ => {}
         }
+    }
+
+    /// The Transcript so far, leaving the parser ready for more lines.
+    pub fn snapshot(&self) -> Transcript {
+        self.clone().finish().1
     }
 
     pub fn finish(self) -> (CodexHeader, Transcript) {

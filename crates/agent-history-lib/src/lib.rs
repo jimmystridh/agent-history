@@ -38,6 +38,7 @@ pub mod reader;
 pub mod resume;
 pub mod session;
 pub mod settings;
+pub mod tail;
 pub mod transcript;
 pub mod transfer;
 pub mod unified;
@@ -63,6 +64,7 @@ pub use reader::{short_path, sort_conversations_by_earliest, ChatReader, Convers
 pub use resume::ResumeCommand;
 pub use session::{SessionKind, SessionLocator, SessionScope};
 pub use settings::Settings;
+pub use tail::{TailChange, TranscriptTail};
 pub use transcript::{
     ChildRef, EditChange, FileEdit, Part, Role, TokenUsage, ToolCall, ToolKind, ToolStatus,
     Transcript, Turn,

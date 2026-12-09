@@ -248,15 +248,7 @@ impl FactoryReader {
                 meta.custom_title = Some(title);
             }
         }
-        // Factory sessions store the model in a sibling settings.json; fill it
-        // into assistant messages that did not carry one inline.
-        if let Some(model) = read_session_model(path) {
-            for turn in transcript.turns.iter_mut() {
-                if turn.model.is_none() && turn.role == Role::Assistant {
-                    turn.model = Some(model.clone());
-                }
-            }
-        }
+        apply_session_model(path, &mut transcript);
         Ok((meta, transcript))
     }
 
@@ -479,6 +471,18 @@ fn read_session_title(path: &Path) -> Option<String> {
         }
     }
     None
+}
+
+/// Factory sessions store the model in a sibling settings.json; fill it into
+/// assistant Turns that did not carry one inline.
+pub(crate) fn apply_session_model(session_jsonl: &Path, transcript: &mut Transcript) {
+    if let Some(model) = read_session_model(session_jsonl) {
+        for turn in transcript.turns.iter_mut() {
+            if turn.model.is_none() && turn.role == Role::Assistant {
+                turn.model = Some(model.clone());
+            }
+        }
+    }
 }
 
 /// Read the model from a Factory session's sibling `<id>.settings.json` file.

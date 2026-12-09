@@ -44,6 +44,19 @@ impl OpenCodeReader {
         self.db_path.exists()
     }
 
+    /// When OpenCode last changed a session, for cheap change detection.
+    pub fn session_updated_at(&self, id: &str) -> Option<i64> {
+        self.connect()
+            .ok()?
+            .query_row(
+                "SELECT max(s.time_updated, coalesce((SELECT max(time_updated) FROM part WHERE session_id = s.id), 0))
+                 FROM session s WHERE s.id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .ok()
+    }
+
     fn connect(&self) -> Result<Connection> {
         let conn = Connection::open_with_flags(
             &self.db_path,
