@@ -61,6 +61,7 @@ impl OpenCodeReader {
         let mut stmt = conn.prepare(
             "SELECT id, title, directory, time_created, time_updated, time_archived, agent
              FROM session
+             WHERE parent_id IS NULL
              ORDER BY time_created DESC",
         )?;
         let mut list = Vec::new();
@@ -107,6 +108,8 @@ impl OpenCodeReader {
                 custom_title,
                 updated_at: Some(time_updated),
                 kind: SessionKind::OpenCode,
+                git_branch: None,
+                model: None,
             });
             // time_archived retained for future use.
             let _ = time_archived;
@@ -213,6 +216,8 @@ impl OpenCodeReader {
             custom_title: None,
             updated_at: None,
             kind: SessionKind::OpenCode,
+            git_branch: None,
+            model: None,
         };
         Ok((meta, builder.finish()))
     }

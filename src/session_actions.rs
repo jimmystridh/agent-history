@@ -234,6 +234,8 @@ fn meta_from_row(row: &RowItem) -> ConversationMeta {
         summary: (!row.first_msg.is_empty()).then(|| row.first_msg.clone()),
         custom_title: None,
         kind: row.kind,
+        git_branch: None,
+        model: None,
     }
 }
 

@@ -1,3 +1,23 @@
+use std::io::BufRead;
+
+/// Lines of a JSONL stream, replacing invalid UTF-8 instead of failing: one
+/// corrupt byte must not hide a whole Session.
+pub(crate) fn lossy_lines<R: BufRead>(mut reader: R) -> impl Iterator<Item = String> {
+    let mut buf = Vec::new();
+    std::iter::from_fn(move || {
+        buf.clear();
+        match reader.read_until(b'\n', &mut buf) {
+            Ok(0) | Err(_) => None,
+            Ok(_) => {
+                while buf.last().is_some_and(|b| *b == b'\n' || *b == b'\r') {
+                    buf.pop();
+                }
+                Some(String::from_utf8_lossy(&buf).into_owned())
+            }
+        }
+    })
+}
+
 pub(crate) fn parse_rfc3339_ms(s: &str) -> Option<i64> {
     chrono::DateTime::parse_from_rfc3339(s)
         .ok()
@@ -44,4 +64,18 @@ pub(crate) fn single_line(s: &str, max_chars: usize) -> String {
         }
     }
     out.trim().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lossy_lines_survive_invalid_utf8() {
+        let data: &[u8] = b"{\"a\":1}\r\n\xff\xfe\n{\"b\":2}";
+        let lines: Vec<String> = lossy_lines(data).collect();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0], "{\"a\":1}");
+        assert_eq!(lines[2], "{\"b\":2}");
+    }
 }

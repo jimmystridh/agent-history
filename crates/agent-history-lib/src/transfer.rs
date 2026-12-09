@@ -411,6 +411,8 @@ mod tests {
             summary: Some("Source summary".to_string()),
             custom_title: None,
             kind: SessionKind::File,
+            git_branch: None,
+            model: None,
         }
     }
 

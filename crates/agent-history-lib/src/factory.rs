@@ -170,6 +170,8 @@ impl FactoryReader {
                 custom_title: title,
                 updated_at: None,
                 kind: SessionKind::File,
+                git_branch: None,
+                model: None,
             });
         }
         Ok(list)
@@ -226,6 +228,8 @@ impl FactoryReader {
                     .and_then(|s| s.updated_at.as_deref())
                     .and_then(parse_rfc3339_ms),
                 kind: SessionKind::FactoryMission,
+                git_branch: None,
+                model: None,
             });
         }
         Ok(list)
@@ -349,6 +353,8 @@ impl FactoryReader {
                 .and_then(|s| s.updated_at.as_deref())
                 .and_then(parse_rfc3339_ms),
             kind: SessionKind::FactoryMission,
+            git_branch: None,
+            model: None,
         };
         Ok((meta, builder.finish()))
     }

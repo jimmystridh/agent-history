@@ -27,6 +27,8 @@ pub struct ConversationMeta {
     pub file: PathBuf,
     pub summary: Option<String>,
     pub custom_title: Option<String>,
+    pub git_branch: Option<String>,
+    pub model: Option<String>,
     pub kind: SessionKind,
 }
 
@@ -271,6 +273,8 @@ impl ChatReader {
                     custom_title,
                     updated_at: None,
                     kind: SessionKind::File,
+                    git_branch: None,
+                    model: None,
                 });
             }
         }
@@ -327,6 +331,8 @@ impl ChatReader {
             custom_title: header.custom_title,
             updated_at: None,
             kind: SessionKind::File,
+            git_branch: None,
+            model: None,
         };
         Ok((meta, transcript))
     }

@@ -564,11 +564,9 @@ fn code_mode_command(script: &str) -> Option<String> {
 pub(crate) fn parse_codex_file(
     path: &std::path::Path,
 ) -> std::io::Result<(CodexHeader, Transcript)> {
-    use std::io::{BufRead, BufReader};
-    let file = std::fs::File::open(path)?;
     let mut parser = CodexParser::new();
-    for line in BufReader::new(file).lines() {
-        parser.feed(&line?);
+    for line in crate::formatting::lossy_lines(crate::codex_store::rollout_lines(path)?) {
+        parser.feed(&line);
     }
     Ok(parser.finish())
 }

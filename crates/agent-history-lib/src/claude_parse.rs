@@ -336,11 +336,10 @@ fn stdout_and_stderr(result: &Value) -> Option<String> {
 }
 
 pub(crate) fn parse_claude_file(path: &Path) -> std::io::Result<(ClaudeHeader, Transcript)> {
-    use std::io::{BufRead, BufReader};
-    let file = std::fs::File::open(path)?;
+    let file = std::io::BufReader::new(std::fs::File::open(path)?);
     let mut parser = ClaudeParser::new(path);
-    for line in BufReader::new(file).lines() {
-        parser.feed(&line?);
+    for line in crate::formatting::lossy_lines(file) {
+        parser.feed(&line);
     }
     Ok(parser.finish())
 }

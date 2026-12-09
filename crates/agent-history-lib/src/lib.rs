@@ -21,6 +21,7 @@ mod codex_parse;
 mod formatting;
 
 pub mod codex;
+pub mod codex_store;
 pub mod error;
 pub mod factory;
 pub mod harness;
@@ -35,6 +36,7 @@ pub mod unified;
 pub mod writer;
 
 pub use codex::CodexReader;
+pub use codex_store::CodexHome;
 pub use error::{HistoryError, Result};
 pub use factory::FactoryReader;
 pub use harness::Harness;
@@ -50,7 +52,7 @@ pub use transcript::{
     Transcript, Turn,
 };
 pub use transfer::{transfer_session, transfer_session_with_roots, TransferResult, TransferRoots};
-pub use unified::AgentHistory;
+pub use unified::{AgentHistory, HistoryRoots};
 pub use writer::{
     archive_session, duplicate_session, generate_uuid, rename_session, repath_session,
     unarchive_session, SessionAction,

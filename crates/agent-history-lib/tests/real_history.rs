@@ -30,3 +30,26 @@ fn newest_sessions_of_every_harness_parse_into_transcripts() {
         );
     }
 }
+
+#[test]
+#[ignore]
+fn codex_read_model_lists_named_live_and_archived_threads() {
+    let history = AgentHistory::new();
+    let live = history.list_sessions(Some(Harness::Codex));
+    let archived = history.list_archived_sessions(Some(Harness::Codex));
+    let named = live.iter().filter(|m| m.custom_title.is_some()).count();
+    println!(
+        "codex live={} named={named} archived={}",
+        live.len(),
+        archived.len()
+    );
+    let first_archived = archived.first().expect("at least one archived thread");
+    let transcript = history
+        .get_transcript_for(&first_archived.locator())
+        .expect("archived transcript");
+    println!(
+        "archived {} turns={}",
+        first_archived.file.display(),
+        transcript.turns.len()
+    );
+}

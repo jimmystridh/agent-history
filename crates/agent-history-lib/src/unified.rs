@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::codex::CodexReader;
+use crate::codex_store::CodexHome;
 use crate::error::{HistoryError, Result};
 use crate::factory::FactoryReader;
 use crate::harness::Harness;
@@ -10,7 +11,36 @@ use crate::opencode::OpenCodeReader;
 use crate::paths::archive_root_dir;
 use crate::reader::{ChatReader, ConversationMeta};
 use crate::session::{SessionKind, SessionLocator, SessionScope};
-use crate::transcript::Transcript;
+use crate::transcript::{ChildRef, Transcript};
+
+/// Where each Harness keeps its history.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryRoots {
+    pub claude_projects: PathBuf,
+    pub codex_home: PathBuf,
+    pub factory_home: PathBuf,
+    pub opencode_db: PathBuf,
+}
+
+impl HistoryRoots {
+    pub fn discover() -> Self {
+        Self::under_home(&dirs::home_dir().unwrap_or_else(|| PathBuf::from("")))
+    }
+
+    /// The default layout below an arbitrary home directory (fixtures, tests).
+    pub fn under_home(home: &Path) -> Self {
+        Self {
+            claude_projects: home.join(".claude").join("projects"),
+            codex_home: home.join(".codex"),
+            factory_home: home.join(".factory"),
+            opencode_db: home
+                .join(".local")
+                .join("share")
+                .join("opencode")
+                .join("opencode.db"),
+        }
+    }
+}
 
 /// Aggregates session history from Claude Code, Codex, Droid, and OpenCode.
 pub struct AgentHistory {
@@ -23,23 +53,25 @@ pub struct AgentHistory {
 impl AgentHistory {
     /// Discover all harnesses at their default home-directory locations.
     pub fn new() -> Self {
+        Self::with_roots(HistoryRoots::discover())
+    }
+
+    pub fn with_roots(roots: HistoryRoots) -> Self {
         Self {
-            claude: ChatReader::new(),
-            codex: CodexReader::new(),
-            factory: FactoryReader::new(),
-            opencode: OpenCodeReader::new(),
+            claude: ChatReader::with_projects_dir(roots.claude_projects),
+            codex: CodexReader::with_home(CodexHome::at(roots.codex_home)),
+            factory: FactoryReader::with_root(roots.factory_home),
+            opencode: OpenCodeReader::with_db(roots.opencode_db),
         }
     }
 
     /// Like `new()` but points the Claude Code reader at an explicit projects
     /// directory (used by `--projects-dir` / `--demo`).
     pub fn with_claude_projects_dir(claude_dir: PathBuf) -> Self {
-        Self {
-            claude: ChatReader::with_projects_dir(claude_dir),
-            codex: CodexReader::new(),
-            factory: FactoryReader::new(),
-            opencode: OpenCodeReader::new(),
-        }
+        Self::with_roots(HistoryRoots {
+            claude_projects: claude_dir,
+            ..HistoryRoots::discover()
+        })
     }
 
     /// Access the Claude Code reader (used for archive/rename/repath operations).
@@ -113,18 +145,48 @@ impl AgentHistory {
     }
 
     pub fn list_archived_sessions(&self, filter: Option<Harness>) -> Vec<ConversationMeta> {
-        if filter.is_some_and(|h| h != Harness::Claude) {
-            return Vec::new();
+        let want = |h: Harness| filter.is_none_or(|f| f == h);
+        let mut out = Vec::new();
+        if want(Harness::Claude) {
+            let archive_dir = archive_root_dir(self.claude.projects_dir());
+            if archive_dir.exists() {
+                out.extend(
+                    ChatReader::with_projects_dir(archive_dir)
+                        .list_conversations()
+                        .unwrap_or_default(),
+                );
+            }
         }
-
-        let archive_dir = archive_root_dir(self.claude.projects_dir());
-        if !archive_dir.exists() {
-            return Vec::new();
+        if want(Harness::Codex) {
+            out.extend(self.codex.list_archived().unwrap_or_default());
         }
+        out
+    }
 
-        ChatReader::with_projects_dir(archive_dir)
-            .list_conversations()
-            .unwrap_or_default()
+    /// Where a Child Session linked from `parent`'s Transcript lives.
+    pub fn child_locator(
+        &self,
+        parent: &ConversationMeta,
+        child: &ChildRef,
+    ) -> Option<SessionLocator> {
+        match parent.harness {
+            Harness::Claude | Harness::Droid => child
+                .file
+                .clone()
+                .map(|file| SessionLocator::file_session(child.id.clone(), parent.harness, file)),
+            Harness::Codex => {
+                self.codex
+                    .find_file_by_id(&child.id)
+                    .map(|file| SessionLocator::CodexFile {
+                        id: child.id.clone(),
+                        file,
+                    })
+            }
+            Harness::Opencode => Some(SessionLocator::OpenCode {
+                id: child.id.clone(),
+                file: self.opencode.db_path().to_path_buf(),
+            }),
+        }
     }
 
     /// Fetch the full Transcript for a session.
@@ -139,7 +201,10 @@ impl AgentHistory {
     ) -> Result<(ConversationMeta, Transcript)> {
         match locator {
             SessionLocator::ClaudeFile { file, .. } => ChatReader::parse_conversation_file(file),
-            SessionLocator::CodexFile { file, .. } => CodexReader::parse_file(file),
+            SessionLocator::CodexFile { id, file } => self
+                .codex
+                .get_transcript_by_id(id)
+                .or_else(|_| CodexReader::parse_file(file)),
             SessionLocator::FactorySession { file, .. } => FactoryReader::parse_session_file(file),
             SessionLocator::FactoryMission { file, .. } => FactoryReader::parse_mission(file),
             SessionLocator::OpenCode { id, .. } => self.opencode.get_transcript_by_id(id),

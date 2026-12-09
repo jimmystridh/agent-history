@@ -21,6 +21,15 @@ pub enum HistoryError {
     #[error("{0}")]
     InvalidTransfer(String),
 
+    #[error("{0} storage format not recognised: {1}")]
+    UnrecognisedStorage(&'static str, String),
+
+    #[error("This session is open in {0}; close it there first")]
+    SessionOpen(&'static str),
+
+    #[error("{0}")]
+    Unsupported(String),
+
     #[error(transparent)]
     Io(#[from] std::io::Error),
 
