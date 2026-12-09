@@ -1,4 +1,4 @@
-use agent_history_lib::{duplicate_session, AgentHistory};
+use agent_history_lib::AgentHistory;
 use anyhow::Result;
 use clap::Args;
 
@@ -11,14 +11,7 @@ pub struct DuplicateArgs {
 }
 
 pub fn execute(history: &AgentHistory, args: &DuplicateArgs) -> Result<ActionOutput> {
-    let meta = super::load_claude_meta(history, &args.id, true)?;
-
-    let result = duplicate_session(&meta.file, meta.summary.as_deref())?;
-
-    Ok(ActionOutput {
-        action: "Duplicated".into(),
-        id: args.id.clone(),
-        original_path: result.original_path.display().to_string(),
-        new_path: result.new_path.display().to_string(),
-    })
+    let meta = super::find_session(history, &args.id)?;
+    let outcome = history.duplicate(&meta)?;
+    Ok(super::action_output("Duplicated", &meta, outcome))
 }

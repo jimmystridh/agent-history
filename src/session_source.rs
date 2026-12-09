@@ -41,7 +41,7 @@ impl SessionSource {
         Ok(self.history().get_transcript_for(locator)?)
     }
 
-    fn history(&self) -> AgentHistory {
+    pub(crate) fn history(&self) -> AgentHistory {
         match self {
             Self::Live {
                 claude_projects_dir,
@@ -63,7 +63,7 @@ impl SessionSource {
     fn harness_filter(&self) -> Option<Harness> {
         match self {
             Self::Live { harness_filter, .. } => *harness_filter,
-            Self::Archive { .. } => Some(Harness::Claude),
+            Self::Archive { .. } => None,
         }
     }
 }

@@ -1,10 +1,7 @@
 use agent_history_lib::{
-    archive_root_dir, archive_session, duplicate_session, rename_session as lib_rename_session,
-    repath_session as lib_repath_session, transfer_session_with_roots, unarchive_session,
-    ConversationMeta, Harness, SessionKind, TransferRoots,
+    transfer_session_with_roots, ConversationMeta, Harness, SessionKind, TransferRoots,
 };
 use anyhow::{anyhow, Result};
-use std::fs;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -14,17 +11,17 @@ use crate::rows::{ArchivedAction, DisplayRow, RowItem};
 
 pub(crate) fn archive_selected_session(app: &mut App) -> Result<()> {
     let selected_row = selected_conversation(app, "archive")?;
-    require_claude_session(&selected_row, "Archive")?;
-
     let original_path = PathBuf::from(&selected_row.file_path);
-    let action =
-        archive_session(&original_path, app.projects_dir()).map_err(|e| anyhow!("{}", e))?;
+    let outcome = app
+        .history()
+        .archive(&meta_from_row(&selected_row))
+        .map_err(|e| anyhow!("{}", e))?;
 
     app.remove_session_from_rows(&selected_row.id);
     app.set_last_archived(ArchivedAction {
         row: selected_row,
-        original_path: action.original_path,
-        archived_path: action.new_path,
+        original_path,
+        archived_path: outcome.file,
     });
 
     Ok(())
@@ -32,17 +29,17 @@ pub(crate) fn archive_selected_session(app: &mut App) -> Result<()> {
 
 pub(crate) fn unarchive_selected_session(app: &mut App) -> Result<()> {
     let selected_row = selected_conversation(app, "unarchive")?;
-
     let archived_path = PathBuf::from(&selected_row.file_path);
-    let archive_dir = archive_root_dir(app.base_projects_dir());
-    let action = unarchive_session(&archived_path, &archive_dir, app.base_projects_dir())
+    let outcome = app
+        .history()
+        .unarchive(&meta_from_row(&selected_row))
         .map_err(|e| anyhow!("{}", e))?;
 
     app.remove_session_from_rows(&selected_row.id);
     app.set_last_archived(ArchivedAction {
         row: selected_row,
-        original_path: action.new_path,
-        archived_path: action.original_path,
+        original_path: outcome.file,
+        archived_path,
     });
 
     Ok(())
@@ -50,15 +47,9 @@ pub(crate) fn unarchive_selected_session(app: &mut App) -> Result<()> {
 
 pub(crate) fn duplicate_selected_session(app: &mut App) -> Result<()> {
     let selected_row = selected_conversation(app, "duplicate")?;
-    require_claude_session(&selected_row, "Duplicate")?;
-
-    let original_path = PathBuf::from(&selected_row.file_path);
-    let summary = if selected_row.first_msg.is_empty() {
-        None
-    } else {
-        Some(selected_row.first_msg.as_str())
-    };
-    duplicate_session(&original_path, summary).map_err(|e| anyhow!("{}", e))?;
+    app.history()
+        .duplicate(&meta_from_row(&selected_row))
+        .map_err(|e| anyhow!("{}", e))?;
 
     spawn_full_refresh(app);
 
@@ -112,12 +103,12 @@ pub(crate) fn transfer_selected_session(app: &mut App, target_harness: Harness) 
 
 pub(crate) fn rename_selected_session(app: &mut App) -> Result<()> {
     let selected_row = selected_conversation(app, "rename")?;
-    require_claude_session(&selected_row, "Rename")?;
+    let outcome = app
+        .history()
+        .rename(&meta_from_row(&selected_row), &app.rename_query)
+        .map_err(|e| anyhow!("{}", e))?;
 
-    let original_path = PathBuf::from(&selected_row.file_path);
-    lib_rename_session(&original_path, &app.rename_query).map_err(|e| anyhow!("{}", e))?;
-
-    app.workers.last_renamed = Some((original_path, Instant::now()));
+    app.workers.last_renamed = Some((outcome.file, Instant::now()));
 
     let preview = single_line_preview(&app.rename_query, 240);
 
@@ -128,21 +119,19 @@ pub(crate) fn rename_selected_session(app: &mut App) -> Result<()> {
 
 pub(crate) fn repath_selected_session(app: &mut App) -> Result<()> {
     let selected_row = selected_conversation(app, "repath")?;
-    require_claude_session(&selected_row, "Repath")?;
-
-    let original_file_path = PathBuf::from(&selected_row.file_path);
     let new_cwd = app.repath_query.trim().to_string();
-    let action = lib_repath_session(&original_file_path, &new_cwd, app.projects_dir())
+    let outcome = app
+        .history()
+        .repath(&meta_from_row(&selected_row), &new_cwd)
         .map_err(|e| anyhow!("{}", e))?;
 
     app.workers
         .last_renamed
-        .replace((action.new_path.clone(), Instant::now()));
+        .replace((outcome.file.clone(), Instant::now()));
 
-    let new_path_str = new_cwd.clone();
-    let new_file_path_str = action.new_path.to_string_lossy().to_string();
+    let new_file_path_str = outcome.file.to_string_lossy().to_string();
 
-    app.set_row_path(&selected_row.id, &new_path_str, &new_file_path_str);
+    app.set_row_path(&selected_row.id, &new_cwd, &new_file_path_str);
 
     app.rebuild_display_rows();
     select_display_row_for_session(app, &selected_row.id, &new_cwd);
@@ -150,33 +139,26 @@ pub(crate) fn repath_selected_session(app: &mut App) -> Result<()> {
     Ok(())
 }
 
+/// Reverses the last archive or unarchive by applying the opposite operation.
 pub(crate) fn undo_last_archive(app: &mut App) -> Result<()> {
-    let action = match app.last_archived() {
-        Some(action) => action,
-        None => return Err(anyhow!("No archived session to undo")),
-    };
-
-    if !action.archived_path.exists() {
-        return Err(anyhow!(
-            "Archived file missing: {}",
-            action.archived_path.display()
-        ));
+    let action = app
+        .last_archived()
+        .ok_or_else(|| anyhow!("No archived session to undo"))?;
+    let history = app.history();
+    let mut meta = meta_from_row(&action.row);
+    let was_archive = !app.is_viewing_archive();
+    let outcome = if was_archive {
+        meta.file = action.archived_path.clone();
+        history.unarchive(&meta)
+    } else {
+        meta.file = action.original_path.clone();
+        history.archive(&meta)
     }
+    .map_err(|e| anyhow!("{}", e))?;
 
-    if action.original_path.exists() {
-        return Err(anyhow!(
-            "Original path already exists: {}",
-            action.original_path.display()
-        ));
-    }
-
-    if let Some(parent) = action.original_path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-
-    fs::rename(&action.archived_path, &action.original_path)?;
-
-    let inserted_visible_row = app.insert_session_row(action.row.clone());
+    let mut row = action.row.clone();
+    row.file_path = outcome.file.display().to_string();
+    let inserted_visible_row = app.insert_session_row(row);
     if inserted_visible_row {
         select_display_row_for_session(app, &action.row.id, &action.row.path);
     } else if !app.list.search_query.is_empty() {
@@ -237,18 +219,6 @@ fn meta_from_row(row: &RowItem) -> ConversationMeta {
         git_branch: None,
         model: None,
     }
-}
-
-fn require_claude_session(row: &RowItem, operation: &str) -> Result<()> {
-    if row.harness == Harness::Claude {
-        return Ok(());
-    }
-
-    Err(anyhow!(
-        "{} is only supported for Claude Code sessions (selected: {})",
-        operation,
-        row.harness
-    ))
 }
 
 #[cfg(test)]

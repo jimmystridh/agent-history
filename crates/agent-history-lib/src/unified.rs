@@ -20,11 +20,16 @@ pub struct HistoryRoots {
     pub codex_home: PathBuf,
     pub factory_home: PathBuf,
     pub opencode_db: PathBuf,
+    /// agent-history's own data: search index, backups.
+    pub data_dir: PathBuf,
 }
 
 impl HistoryRoots {
     pub fn discover() -> Self {
-        Self::under_home(&dirs::home_dir().unwrap_or_else(|| PathBuf::from("")))
+        Self {
+            data_dir: crate::paths::data_dir(),
+            ..Self::under_home(&dirs::home_dir().unwrap_or_else(|| PathBuf::from("")))
+        }
     }
 
     /// The default layout below an arbitrary home directory (fixtures, tests).
@@ -38,6 +43,7 @@ impl HistoryRoots {
                 .join("share")
                 .join("opencode")
                 .join("opencode.db"),
+            data_dir: home.join(".local").join("share").join("agent-history"),
         }
     }
 }
@@ -48,6 +54,7 @@ pub struct AgentHistory {
     codex: CodexReader,
     factory: FactoryReader,
     opencode: OpenCodeReader,
+    data_dir: PathBuf,
 }
 
 impl AgentHistory {
@@ -62,6 +69,7 @@ impl AgentHistory {
             codex: CodexReader::with_home(CodexHome::at(roots.codex_home)),
             factory: FactoryReader::with_root(roots.factory_home),
             opencode: OpenCodeReader::with_db(roots.opencode_db),
+            data_dir: roots.data_dir,
         }
     }
 
@@ -72,6 +80,10 @@ impl AgentHistory {
             claude_projects: claude_dir,
             ..HistoryRoots::discover()
         })
+    }
+
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
     }
 
     /// Access the Claude Code reader (used for archive/rename/repath operations).
@@ -101,11 +113,8 @@ impl AgentHistory {
         self.list_sessions_in_scope(SessionScope::Live, filter)
     }
 
-    /// List sessions from a concrete source scope.
-    ///
-    /// Archive scope currently contains Claude Code archives only, because the
-    /// other supported harnesses do not expose archive files under this app's
-    /// archive directory.
+    /// List sessions from a concrete source scope. Only Claude Code and Codex
+    /// have an archive.
     pub fn list_sessions_in_scope(
         &self,
         scope: SessionScope,
@@ -250,7 +259,7 @@ impl AgentHistory {
     }
 
     pub fn find_archived_by_id(&self, id: &str) -> Option<ConversationMeta> {
-        self.list_archived_sessions(Some(Harness::Claude))
+        self.list_archived_sessions(None)
             .into_iter()
             .find(|meta| meta.id == id)
     }

@@ -61,19 +61,19 @@ enum Commands {
     /// Copy a session into another harness's history format
     Transfer(transfer::TransferArgs),
 
-    /// Rename a session (update summary) — Claude Code only
+    /// Rename a session (update summary) (Claude Code, Codex)
     Rename(rename::RenameArgs),
 
-    /// Archive a session — Claude Code only
+    /// Archive a session (Claude Code, Codex)
     Archive(archive::ArchiveArgs),
 
-    /// Restore an archived session — Claude Code only
+    /// Restore an archived session (Claude Code, Codex)
     Unarchive(unarchive::UnarchiveArgs),
 
-    /// Duplicate a session — Claude Code only
+    /// Duplicate a session (Claude Code, Codex)
     Duplicate(duplicate::DuplicateArgs),
 
-    /// Change a session's project path — Claude Code only
+    /// Change a session's project path (Claude Code, Codex)
     Repath(repath::RepathArgs),
 }
 

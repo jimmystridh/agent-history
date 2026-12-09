@@ -13,7 +13,7 @@ pub struct TransferArgs {
     #[arg(long, value_enum)]
     pub to: TransferTarget,
 
-    /// Include archived Claude Code sessions as possible sources
+    /// Include archived sessions as possible sources
     #[arg(short, long)]
     pub archived: bool,
 }
@@ -66,17 +66,16 @@ fn find_source_session(
         .into_iter()
         .find(|meta| meta.id == args.id)
         .or_else(|| {
-            if args.archived && (filter.is_none() || filter == Some(Harness::Claude)) {
-                history.find_archived_by_id(&args.id)
-            } else {
-                None
-            }
+            args.archived
+                .then(|| history.find_archived_by_id(&args.id))
+                .flatten()
+                .filter(|meta| filter.is_none_or(|harness| harness == meta.harness))
         })
         .ok_or_else(|| {
             let archive_hint = if args.archived {
                 ""
             } else {
-                " (use --archived to include Claude Code archives)"
+                " (use --archived to include archived sessions)"
             };
             anyhow!("Session not found: {}{}", args.id, archive_hint)
         })

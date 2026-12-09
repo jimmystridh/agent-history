@@ -105,8 +105,8 @@ impl App {
         }
     }
 
-    pub(crate) fn projects_dir(&self) -> &PathBuf {
-        &self.projects_dir
+    pub(crate) fn history(&self) -> agent_history_lib::AgentHistory {
+        self.session_source().history()
     }
 
     pub(crate) fn base_projects_dir(&self) -> &PathBuf {

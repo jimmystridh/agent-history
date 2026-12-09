@@ -3,6 +3,31 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{HistoryError, Result};
 
+/// agent-history's own data (search index, backups): `$XDG_DATA_HOME/agent-history`,
+/// defaulting to `~/.local/share/agent-history` on every platform.
+pub fn data_dir() -> PathBuf {
+    xdg_dir("XDG_DATA_HOME", &[".local", "share"])
+}
+
+/// agent-history's settings: `$XDG_CONFIG_HOME/agent-history`, defaulting to
+/// `~/.config/agent-history`.
+pub fn config_dir() -> PathBuf {
+    xdg_dir("XDG_CONFIG_HOME", &[".config"])
+}
+
+fn xdg_dir(variable: &str, fallback: &[&str]) -> PathBuf {
+    let base = std::env::var_os(variable)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| {
+            fallback.iter().fold(
+                dirs::home_dir().unwrap_or_else(|| PathBuf::from("")),
+                |path, part| path.join(part),
+            )
+        });
+    base.join("agent-history")
+}
+
 /// Returns the archive directory path for the given projects directory.
 /// The archive directory is a sibling of the projects directory named "projects-archive".
 pub fn archive_root_dir(projects_dir: &Path) -> PathBuf {

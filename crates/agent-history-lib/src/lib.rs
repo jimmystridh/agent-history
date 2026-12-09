@@ -28,6 +28,7 @@ pub mod factory;
 pub mod harness;
 pub mod index;
 pub mod opencode;
+pub mod operations;
 pub mod paths;
 pub mod reader;
 pub mod session;
@@ -46,7 +47,10 @@ pub use index::{
     index_path_for_session, update_custom_title, SessionIndex, SessionIndexCache, SessionIndexEntry,
 };
 pub use opencode::OpenCodeReader;
-pub use paths::{archive_root_dir, compute_relative_path, encode_path_to_dir_name};
+pub use operations::{MutationOutcome, SessionOperation};
+pub use paths::{
+    archive_root_dir, compute_relative_path, config_dir, data_dir, encode_path_to_dir_name,
+};
 pub use reader::{short_path, sort_conversations_by_earliest, ChatReader, ConversationMeta};
 pub use session::{SessionKind, SessionLocator, SessionScope};
 pub use transcript::{
