@@ -1,9 +1,14 @@
+use std::collections::HashSet;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
+
+use agent_history_lib::{AgentHistory, Harness, SearchIndex};
 
 use crate::rows::{load_missing_last_message_times, sort_rows_by, RowItem, SortKey};
 use crate::session_source::SessionSource;
 use crate::text_search::CaseInsensitiveQuery;
+
+const INDEXED_RESULTS: usize = 100_000;
 
 pub(crate) struct WorkerResult<T> {
     pub(crate) generation: u64,
@@ -38,21 +43,13 @@ pub(crate) fn spawn_list_search_worker(
 ) -> Receiver<WorkerResult<Vec<RowItem>>> {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
-        let mut results: Vec<RowItem> = Vec::new();
-        for row in all_rows {
-            if let Ok(transcript) = source.get_transcript_for(&row.locator()) {
-                let outputs = transcript
-                    .tool_calls()
-                    .filter_map(|call| call.output.as_deref());
-                if transcript
-                    .searchable_text()
-                    .chain(outputs)
-                    .any(|text| query.matches(text))
-                {
-                    results.push(row);
-                }
-            }
-        }
+        let mut results: Vec<RowItem> = match indexed_matches(&source, query.text()) {
+            Some(matches) => all_rows
+                .into_iter()
+                .filter(|row| matches.contains(&(row.harness, row.id.clone())))
+                .collect(),
+            None => scan(&source, &query, all_rows),
+        };
         load_missing_last_message_times(&mut results, key);
         sort_rows_by(&mut results, key, desc);
         let _ = tx.send(WorkerResult {
@@ -61,6 +58,64 @@ pub(crate) fn spawn_list_search_worker(
         });
     });
     rx
+}
+
+/// Sessions the search index matches for `query`, after bringing the index
+/// up to date; `None` when the index can't answer (a query shorter than its
+/// three-character terms, or no index yet, which this starts building).
+fn indexed_matches(source: &SessionSource, query: &str) -> Option<HashSet<(Harness, String)>> {
+    let longest_term = query
+        .split_whitespace()
+        .map(|term| term.chars().count())
+        .max()?;
+    if longest_term < SearchIndex::MIN_TERM_CHARS {
+        return None;
+    }
+    let history = source.history();
+    let index = SearchIndex::open_for(&history).ok()?;
+    let sessions = indexed_sessions(&history);
+    if index.is_empty().ok()? {
+        thread::spawn(move || {
+            let _ = index.sync(&history, &sessions, |_| {});
+        });
+        return None;
+    }
+    index.sync(&history, &sessions, |_| {}).ok()?;
+    let hits = index.search(query, INDEXED_RESULTS).ok()?;
+    Some(hits.into_iter().map(|hit| (hit.harness, hit.id)).collect())
+}
+
+/// The index covers live and archived Sessions alike, whichever list the
+/// TUI shows, so the TUI and the desktop app never drop each other's rows.
+fn indexed_sessions(history: &AgentHistory) -> Vec<agent_history_lib::ConversationMeta> {
+    let mut sessions = history.list_sessions(None);
+    sessions.extend(history.list_archived_sessions(None));
+    sessions
+}
+
+/// Reads every Session, tool output included: for short queries and
+/// before the index exists.
+fn scan(
+    source: &SessionSource,
+    query: &CaseInsensitiveQuery,
+    all_rows: Vec<RowItem>,
+) -> Vec<RowItem> {
+    let mut results: Vec<RowItem> = Vec::new();
+    for row in all_rows {
+        if let Ok(transcript) = source.get_transcript_for(&row.locator()) {
+            let outputs = transcript
+                .tool_calls()
+                .filter_map(|call| call.output.as_deref());
+            if transcript
+                .searchable_text()
+                .chain(outputs)
+                .any(|text| query.matches(text))
+            {
+                results.push(row);
+            }
+        }
+    }
+    results
 }
 
 pub(crate) fn spawn_full_refresh_worker(
@@ -88,6 +143,67 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+
+    fn claude_session(dir: &std::path::Path, id: &str, text: &str, tool_output: &str) {
+        let lines = [
+            format!("{{\"type\":\"user\",\"uuid\":\"{id}-1\",\"timestamp\":\"2026-03-01T10:00:00Z\",\"message\":{{\"role\":\"user\",\"content\":\"{text}\"}}}}"),
+            format!("{{\"type\":\"assistant\",\"uuid\":\"{id}-2\",\"timestamp\":\"2026-03-01T10:00:01Z\",\"message\":{{\"id\":\"m-{id}\",\"role\":\"assistant\",\"content\":[{{\"type\":\"tool_use\",\"id\":\"t-{id}\",\"name\":\"Bash\",\"input\":{{\"command\":\"ls\"}}}}]}}}}"),
+            format!("{{\"type\":\"user\",\"uuid\":\"{id}-3\",\"timestamp\":\"2026-03-01T10:00:02Z\",\"message\":{{\"role\":\"user\",\"content\":[{{\"type\":\"tool_result\",\"tool_use_id\":\"t-{id}\",\"content\":\"{tool_output}\"}}]}}}}"),
+        ];
+        fs::write(dir.join(format!("{id}.jsonl")), lines.join("\n") + "\n").expect("write session");
+    }
+
+    #[test]
+    fn list_search_uses_the_index_once_it_exists() {
+        let home = TempDir::new().expect("create temp dir");
+        let roots = agent_history_lib::HistoryRoots::under_home(home.path());
+        let project = roots.claude_projects.join("-repo");
+        fs::create_dir_all(&project).expect("create project dir");
+        claude_session(&project, "in-prose", "fix the zebracorn parser", "nothing");
+        claude_session(&project, "in-output", "list files", "zebracorn.txt");
+        let source = SessionSource::live(roots, None);
+        let rows = source.list_rows(SortKey::Created, true);
+        let search = |query: &str| {
+            let rx = spawn_list_search_worker(
+                1,
+                source.clone(),
+                CaseInsensitiveQuery::new(query),
+                rows.clone(),
+                SortKey::Created,
+                true,
+            );
+            let mut ids: Vec<String> = rx
+                .recv_timeout(Duration::from_secs(10))
+                .expect("worker result")
+                .value
+                .into_iter()
+                .map(|row| row.id)
+                .collect();
+            ids.sort();
+            ids
+        };
+
+        assert_eq!(
+            search("zebracorn"),
+            ["in-output", "in-prose"],
+            "before the index exists, every session is scanned"
+        );
+        let history = source.history();
+        let index = SearchIndex::open_for(&history).expect("open index");
+        index
+            .sync(&history, &history.list_sessions(None), |_| {})
+            .expect("build index");
+        assert_eq!(
+            search("zebracorn"),
+            ["in-prose"],
+            "the index leaves tool output out"
+        );
+        assert_eq!(
+            search("ze"),
+            ["in-output", "in-prose"],
+            "short queries still scan"
+        );
+    }
 
     #[test]
     fn full_refresh_worker_uses_explicit_claude_source() {

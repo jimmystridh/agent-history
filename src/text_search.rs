@@ -1,13 +1,19 @@
 #[derive(Debug, Clone)]
 pub(crate) struct CaseInsensitiveQuery {
+    text: String,
     normalized: String,
 }
 
 impl CaseInsensitiveQuery {
     pub(crate) fn new(query: &str) -> Self {
         Self {
+            text: query.to_string(),
             normalized: query.to_lowercase(),
         }
+    }
+
+    pub(crate) fn text(&self) -> &str {
+        &self.text
     }
 
     pub(crate) fn matches(&self, haystack: &str) -> bool {
