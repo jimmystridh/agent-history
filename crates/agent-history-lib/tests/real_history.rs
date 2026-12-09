@@ -53,3 +53,32 @@ fn codex_read_model_lists_named_live_and_archived_threads() {
         transcript.turns.len()
     );
 }
+
+#[test]
+#[ignore]
+fn projects_collapse_subdirectories_and_worktrees() {
+    use agent_history_lib::ProjectResolver;
+    use std::collections::HashMap;
+    let history = AgentHistory::new();
+    let sessions = history.list_sessions(None);
+    let resolver = ProjectResolver::new();
+    let started = std::time::Instant::now();
+    let mut projects: HashMap<String, usize> = HashMap::new();
+    let mut directories = std::collections::HashSet::new();
+    for meta in &sessions {
+        directories.insert(meta.path.clone());
+        *projects
+            .entry(resolver.resolve(meta.path.as_deref()).name())
+            .or_default() += 1;
+    }
+    let mut top: Vec<_> = projects.iter().collect();
+    top.sort_by(|a, b| b.1.cmp(a.1));
+    println!(
+        "{} sessions, {} directories, {} projects in {:?}; top: {:?}",
+        sessions.len(),
+        directories.len(),
+        projects.len(),
+        started.elapsed(),
+        &top[..top.len().min(8)]
+    );
+}
