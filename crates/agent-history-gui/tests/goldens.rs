@@ -104,7 +104,8 @@ fn scenes_match_their_goldens() {
             }
             let share = difference(&actual, &golden);
             if share > PIXEL_TOLERANCE {
-                let kept = std::env::temp_dir().join(format!("agent-history-{name}"));
+                let kept =
+                    Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("golden-mismatch-{name}"));
                 std::fs::copy(&actual, &kept).unwrap();
                 failures.push(format!(
                     "{name}: {:.2}% of pixels differ (actual at {})",
