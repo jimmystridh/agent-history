@@ -97,6 +97,8 @@ pub struct Workers {
     search: Option<Sender<String>>,
     rebuild: Option<Sender<()>>,
     index: Arc<Mutex<Option<Arc<SearchIndex>>>>,
+    /// Whether an open Session keeps following appends after its first read.
+    pub follow: bool,
 }
 
 impl Workers {
@@ -128,6 +130,7 @@ impl Workers {
             search: None,
             rebuild: None,
             index: Arc::new(Mutex::new(None)),
+            follow: true,
         };
         if background {
             workers.spawn_catalog(scope, catalog_requests);
@@ -278,6 +281,7 @@ impl Workers {
         let current = self.tail_generation.clone();
         let history = self.history.clone();
         let outbox = self.outbox();
+        let follow = self.follow;
         thread::Builder::new()
             .name("tail".into())
             .spawn(move || {
@@ -296,7 +300,7 @@ impl Workers {
                     transcript: Arc::new(tail.transcript().clone()),
                     change: TailChange::Reloaded,
                 });
-                while current.load(Ordering::SeqCst) == generation {
+                while follow && current.load(Ordering::SeqCst) == generation {
                     thread::sleep(TAIL_INTERVAL);
                     if current.load(Ordering::SeqCst) != generation {
                         return;

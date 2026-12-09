@@ -40,6 +40,11 @@ fn is_headless_tooling() -> bool {
 fn init() -> App {
     if is_demo() {
         demo_app(!is_headless_tooling())
+    } else if is_headless_tooling() {
+        let mut app = App::new(HistoryRoots::discover(), None, None, false);
+        app.workers.follow = false;
+        app.load_now();
+        app
     } else {
         App::new(HistoryRoots::discover(), None, None, true)
     }
