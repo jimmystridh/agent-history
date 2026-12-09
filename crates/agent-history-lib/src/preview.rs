@@ -1,7 +1,7 @@
-//! What a session list needs without reading whole Sessions: the first
-//! prompt (from the start of the file) and the time of the last write (from
-//! its end). Both reads are bounded, so a list of thousands of long Sessions
-//! stays cheap.
+//! What a session list needs without reading whole Sessions: the title the
+//! Harness recorded, the first prompt (from the start of the file) and the
+//! time of the last write (from its end). Both reads are bounded, so a list of
+//! thousands of long Sessions stays cheap.
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
@@ -24,6 +24,9 @@ const TAIL_BYTES: u64 = 64 * 1024;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SessionPreview {
+    /// Claude Code's latest `custom-title`, else its latest `ai-title`. Both
+    /// are appended as the Session goes, so a rename shows up at the end.
+    pub title: Option<String>,
     pub first_prompt: Option<String>,
     pub last_activity_ms: Option<i64>,
 }
@@ -34,69 +37,117 @@ impl AgentHistory {
             && meta.file.extension().is_some_and(|ext| ext == "jsonl");
         if !jsonl {
             return SessionPreview {
+                title: None,
                 first_prompt: None,
                 last_activity_ms: meta.updated_at.or(meta.created_at),
             };
         }
-        let first_prompt = if meta.title().is_some() {
-            None
-        } else {
-            first_prompt(&meta.file, meta.harness)
+        let head = read_head(&meta.file, meta.harness);
+        let tail = tail_lines(&meta.file);
+        let mut titles = head.titles;
+        titles.extend(tail.iter().filter_map(title_record));
+        let last = |wanted: TitleKind| {
+            titles
+                .iter()
+                .rev()
+                .find(|(kind, _)| *kind == wanted)
+                .map(|(_, title)| title.clone())
         };
         let last_activity_ms = meta
             .updated_at
-            .or_else(|| last_timestamp(&meta.file))
+            .or_else(|| tail.iter().rev().find_map(line_timestamp))
             .or_else(|| modified_ms(&meta.file))
             .or(meta.created_at);
         SessionPreview {
-            first_prompt,
+            title: last(TitleKind::Custom).or_else(|| last(TitleKind::Generated)),
+            first_prompt: head.first_prompt,
             last_activity_ms,
         }
     }
 }
 
-fn first_prompt(file: &Path, harness: Harness) -> Option<String> {
-    let reader = BufReader::new(File::open(file).ok()?.take(HEAD_BYTES));
-    let lines = reader
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TitleKind {
+    Custom,
+    Generated,
+}
+
+#[derive(Default)]
+struct Head {
+    first_prompt: Option<String>,
+    titles: Vec<(TitleKind, String)>,
+}
+
+fn read_head(file: &Path, harness: Harness) -> Head {
+    let Ok(handle) = File::open(file) else {
+        return Head::default();
+    };
+    let lines: Vec<String> = BufReader::new(handle.take(HEAD_BYTES))
         .split(b'\n')
         .map_while(std::result::Result::ok)
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .collect();
     let transcript = match harness {
         Harness::Codex => {
             let mut parser = CodexParser::new();
-            lines.for_each(|line| parser.feed(&line));
+            lines.iter().for_each(|line| parser.feed(line));
             parser.snapshot()
         }
         _ => {
             let mut parser = ClaudeParser::new(file);
-            lines.for_each(|line| parser.feed(&line));
+            lines.iter().for_each(|line| parser.feed(line));
             parser.snapshot()
         }
     };
-    transcript
-        .first_user_text()
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-        .map(str::to_string)
+    let titles = match harness {
+        Harness::Claude => lines
+            .iter()
+            .filter(|line| line.contains("-title\""))
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter_map(|value| title_record(&value))
+            .collect(),
+        _ => Vec::new(),
+    };
+    Head {
+        first_prompt: transcript
+            .first_user_text()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_string),
+        titles,
+    }
 }
 
-fn last_timestamp(file: &Path) -> Option<i64> {
-    let mut handle = File::open(file).ok()?;
-    let len = handle.metadata().ok()?.len();
-    let start = len.saturating_sub(TAIL_BYTES);
-    handle.seek(SeekFrom::Start(start)).ok()?;
-    let mut bytes = Vec::with_capacity((len - start) as usize);
-    handle.read_to_end(&mut bytes).ok()?;
-    let text = String::from_utf8_lossy(&bytes);
-    let mut lines: Vec<&str> = text.lines().collect();
-    if start > 0 && !lines.is_empty() {
-        lines.remove(0);
-    }
-    lines
-        .iter()
-        .rev()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .find_map(|value| line_timestamp(&value))
+fn title_record(value: &Value) -> Option<(TitleKind, String)> {
+    let (kind, field) = match value.get("type")?.as_str()? {
+        "custom-title" => (TitleKind::Custom, "customTitle"),
+        "ai-title" => (TitleKind::Generated, "aiTitle"),
+        _ => return None,
+    };
+    let title = value.get(field)?.as_str()?.trim();
+    (!title.is_empty()).then(|| (kind, title.to_string()))
+}
+
+/// The parsed lines of a file's last [`TAIL_BYTES`], without the one the
+/// window cuts through.
+fn tail_lines(file: &Path) -> Vec<Value> {
+    let read = || -> Option<Vec<Value>> {
+        let mut handle = File::open(file).ok()?;
+        let len = handle.metadata().ok()?.len();
+        let start = len.saturating_sub(TAIL_BYTES);
+        handle.seek(SeekFrom::Start(start)).ok()?;
+        let mut bytes = Vec::with_capacity((len - start) as usize);
+        handle.read_to_end(&mut bytes).ok()?;
+        let text = String::from_utf8_lossy(&bytes);
+        let skip = usize::from(start > 0);
+        Some(
+            text.lines()
+                .skip(skip)
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .collect(),
+        )
+    };
+    read().unwrap_or_default()
 }
 
 fn modified_ms(path: &Path) -> Option<i64> {
@@ -147,6 +198,34 @@ mod tests {
             "{{\"timestamp\":\"2026-03-01T10:00:00Z\",\"pad\":\"{padding}\"}}\n{{\"timestamp\":\"2026-03-02T10:00:00Z\"}}\n"
         );
         std::fs::write(&file, body).unwrap();
-        assert_eq!(last_timestamp(&file), Some(1_772_445_600_000));
+        let last = tail_lines(&file).iter().rev().find_map(line_timestamp);
+        assert_eq!(last, Some(1_772_445_600_000));
+    }
+
+    #[test]
+    fn a_rename_at_the_end_beats_the_generated_title() {
+        let home = tempfile::tempdir().unwrap();
+        let roots = crate::HistoryRoots::under_home(home.path());
+        let project = roots.claude_projects.join("-repo");
+        std::fs::create_dir_all(&project).unwrap();
+        let padding = format!(
+            "{{\"type\":\"progress\",\"pad\":\"{}\"}}\n",
+            "x".repeat(HEAD_BYTES as usize)
+        );
+        let body = [
+            "{\"type\":\"user\",\"uuid\":\"u\",\"timestamp\":\"2026-03-01T10:00:00Z\",\"message\":{\"role\":\"user\",\"content\":\"fix it\"}}\n",
+            "{\"type\":\"ai-title\",\"aiTitle\":\"Fix the parser\"}\n",
+            &padding,
+            "{\"type\":\"custom-title\",\"customTitle\":\"Parser rewrite\"}\n",
+        ]
+        .concat();
+        std::fs::write(project.join("s.jsonl"), body).unwrap();
+        let history = AgentHistory::with_roots(roots);
+        let meta = &history.list_sessions(None)[0];
+
+        let preview = history.preview(meta);
+
+        assert_eq!(preview.title.as_deref(), Some("Parser rewrite"));
+        assert_eq!(preview.first_prompt.as_deref(), Some("fix it"));
     }
 }

@@ -404,10 +404,20 @@ pub fn load(
         .map(|(meta, preview)| {
             let project = resolver.resolve(meta.path.as_deref());
             let activity_ms = preview.last_activity_ms.or(meta.created_at).unwrap_or(0);
-            let title = match preview.first_prompt {
-                Some(prompt) if meta.title().is_none() => single_line(&prompt, 120),
-                _ => display_title(&meta),
-            };
+            let title = [
+                meta.custom_title.as_deref(),
+                preview.title.as_deref(),
+                meta.title(),
+                preview.first_prompt.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .find(|title| !title.is_empty())
+            .map_or_else(
+                || "Untitled session".to_string(),
+                |title| single_line(title, 120),
+            );
             Entry {
                 meta,
                 project,
@@ -416,17 +426,6 @@ pub fn load(
             }
         })
         .collect()
-}
-
-pub fn display_title(meta: &ConversationMeta) -> String {
-    let title = meta
-        .title()
-        .map(str::trim)
-        .filter(|title| !title.is_empty());
-    match title {
-        Some(title) => single_line(title, 120),
-        None => "Untitled session".to_string(),
-    }
 }
 
 pub fn single_line(text: &str, max_chars: usize) -> String {
