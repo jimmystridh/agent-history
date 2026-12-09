@@ -9,7 +9,7 @@ use rune_kit::shell::{RowStatus, Sidebar, SidebarHeader, SidebarRow};
 use rune_kit::{Kit, SegmentedControl};
 use rune_theme_opencode::icons;
 
-use crate::catalog::{relative_time, SidebarItem, SidebarMode};
+use crate::catalog::{relative_time, RecentOrder, SidebarItem, SidebarMode};
 use crate::state::App;
 use crate::view::harness_mark;
 
@@ -41,29 +41,24 @@ pub fn view(s: &App, k: &'static Kit) -> El {
     .key("sidebar-mode")
     .grow(1.0);
     let filter_label = s.filter.map(Harness::label).unwrap_or("All");
-    let filter = row()
+    let filter = menu_button(filter_label, "Filter by harness", k)
         .key("harness-filter")
-        .h(28.0)
-        .px(8.0)
-        .gap(4.0)
-        .center_y()
-        .radius(k.radius.md)
-        .hover_fill(k.c.surface_hover)
-        .cursor(Cursor::Pointer)
-        .role("button")
-        .label("Filter by harness")
-        .on_press(open_filter_menu)
-        .child(
-            text(filter_label)
-                .font(k.ty.small_medium)
-                .color(k.c.text_muted),
-        )
-        .child(
-            icon(&icons::CHEVRON_RIGHT, 10.0)
-                .color(k.c.icon_faint)
-                .rotate(90.0),
-        );
+        .on_press(open_filter_menu);
     let controls = row().w_full().gap(6.0).center_y().child(mode).child(filter);
+    let order = (s.mode == SidebarMode::ByDate).then(|| {
+        row()
+            .key("recent-order-row")
+            .w_full()
+            .pl(8.0)
+            .gap(2.0)
+            .center_y()
+            .child(text("Sort by").font(k.ty.small).color(k.c.text_faint))
+            .child(
+                menu_button(s.recent_order.label(), "Sort recent sessions by", k)
+                    .key("recent-order")
+                    .on_press(open_order_menu),
+            )
+    });
     let scope_row = if archive {
         SidebarRow::new("Back to sessions").icon(&icons::CHEVRON_LEFT)
     } else {
@@ -102,6 +97,9 @@ pub fn view(s: &App, k: &'static Kit) -> El {
         .header(controls)
         .footer(scope_row)
         .footer(settings);
+    if let Some(order) = order {
+        sidebar = sidebar.header(order);
+    }
     if archive {
         sidebar = sidebar.header(
             text("Archived sessions")
@@ -175,7 +173,7 @@ fn item_row(s: &App, i: usize, k: &'static Kit) -> El {
                 .height(ROW_HEIGHT)
                 .avatar(harness_mark(entry.meta.harness, 16.0, k))
                 .subtitle(subtitle)
-                .detail(relative_time(entry.activity_ms, now))
+                .detail(relative_time(entry.time_ms(s.catalog.order_by()), now))
                 .selected(s.selected.as_ref() == Some(key))
                 .on_select(move |s: &mut App, tx| {
                     s.touch_sidebar(tx.t());
@@ -207,4 +205,40 @@ fn open_filter_menu(s: &mut App, tx: &mut Tx) {
             s.set_filter(filter);
         }
     });
+}
+
+fn open_order_menu(s: &mut App, tx: &mut Tx) {
+    let options = RecentOrder::ALL
+        .iter()
+        .map(|order| (order.setting().to_string(), order.label().to_string()));
+    let menu = PopupMenu::picker(options, s.recent_order.setting());
+    tx.popup_menu(menu, "recent-order", |s: &mut App, picked, _| {
+        if let Some(picked) = picked {
+            s.set_recent_order(RecentOrder::from_setting(picked));
+        }
+    });
+}
+
+/// A compact label-and-chevron button that opens a picker menu.
+fn menu_button(label: &str, accessible: &'static str, k: &Kit) -> El {
+    row()
+        .h(28.0)
+        .px(8.0)
+        .gap(4.0)
+        .center_y()
+        .radius(k.radius.md)
+        .hover_fill(k.c.surface_hover)
+        .cursor(Cursor::Pointer)
+        .role("button")
+        .label(accessible)
+        .child(
+            text(label.to_string())
+                .font(k.ty.small_medium)
+                .color(k.c.text_muted),
+        )
+        .child(
+            icon(&icons::CHEVRON_RIGHT, 10.0)
+                .color(k.c.icon_faint)
+                .rotate(90.0),
+        )
 }

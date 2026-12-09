@@ -13,7 +13,7 @@ use rune_kit::shell::PaneState;
 use serde_json::{json, Map, Value};
 
 use crate::blocks::{self, Block, BlockKind};
-use crate::catalog::{self, Catalog, Entry, SessionKey, SidebarItem, SidebarMode};
+use crate::catalog::{self, Catalog, Entry, RecentOrder, SessionKey, SidebarItem, SidebarMode};
 use crate::workers::{ActionOutcome, Message, SearchRequest, Workers};
 
 /// The sidebar re-sorts only after this long without pointer or keys on it.
@@ -167,6 +167,8 @@ pub struct App {
     pub scope: SessionScope,
     pub catalog: Catalog,
     pub mode: SidebarMode,
+    /// What the Recent list goes by; By Project always shows latest activity.
+    pub recent_order: RecentOrder,
     pub filter: Option<Harness>,
     pub collapsed: HashSet<String>,
     pub sidebar: PaneState,
@@ -215,6 +217,8 @@ impl App {
             .find(|h| h.badge() == text("harness_filter"));
         let history = Arc::new(AgentHistory::with_roots(roots.clone()));
         let scope = SessionScope::Live;
+        let mode = SidebarMode::from_setting(&text("sidebar_mode"));
+        let recent_order = RecentOrder::from_setting(&text("recent_order"));
         Self {
             workers: Workers::start(history, &roots, scope, background),
             roots,
@@ -222,8 +226,9 @@ impl App {
             demo,
             fixed_now_ms,
             scope,
-            catalog: Catalog::default(),
-            mode: SidebarMode::from_setting(&text("sidebar_mode")),
+            catalog: Catalog::ordered_by(order_for(mode, recent_order)),
+            mode,
+            recent_order,
             filter,
             collapsed: HashSet::new(),
             sidebar: PaneState::new(300.0).range(220.0, 520.0),
@@ -460,6 +465,17 @@ impl App {
 
     pub fn set_mode(&mut self, mode: SidebarMode) {
         self.mode = mode;
+        self.apply_order();
+    }
+
+    pub fn set_recent_order(&mut self, order: RecentOrder) {
+        self.recent_order = order;
+        self.apply_order();
+    }
+
+    fn apply_order(&mut self) {
+        self.catalog
+            .set_order_by(order_for(self.mode, self.recent_order));
         self.rebuild_items();
         self.save_view_settings();
     }
@@ -475,7 +491,7 @@ impl App {
             return;
         }
         self.scope = scope;
-        self.catalog = Catalog::default();
+        self.catalog = Catalog::ordered_by(order_for(self.mode, self.recent_order));
         self.items.clear();
         self.selected = None;
         self.open = None;
@@ -731,6 +747,7 @@ impl App {
 
     fn save_view_settings(&mut self) {
         let mode = self.mode.setting();
+        let recent_order = self.recent_order.setting();
         let filter = self.filter.map(Harness::badge).unwrap_or("all");
         let theme = self.theme.setting();
         let search_tool_output = self.search_tool_output;
@@ -738,6 +755,7 @@ impl App {
             self.settings
                 .update_section(SETTINGS_SECTION, |section: &mut Map<String, Value>| {
                     section.insert("sidebar_mode".into(), json!(mode));
+                    section.insert("recent_order".into(), json!(recent_order));
                     section.insert("harness_filter".into(), json!(filter));
                     section.insert("theme".into(), json!(theme));
                     section.insert("search_tool_output".into(), json!(search_tool_output));
@@ -869,5 +887,12 @@ pub fn block_text(open: &OpenSession, block: &Block) -> String {
         | BlockKind::Notice(i)
         | BlockKind::Edit(i)
         | BlockKind::SubAgent(i) => turn.parts.get(*i).map(part_text).unwrap_or_default(),
+    }
+}
+
+fn order_for(mode: SidebarMode, recent_order: RecentOrder) -> RecentOrder {
+    match mode {
+        SidebarMode::ByDate => recent_order,
+        SidebarMode::ByProject => RecentOrder::Updated,
     }
 }

@@ -4,7 +4,7 @@ Decisions from the design interview that are not recorded as ADRs. Terms are def
 
 ## Scope
 
-- A native desktop browser for Sessions from all four Harnesses, built on Rune + `rune-kit` (ADR 0002), styled with `rune-theme-opencode` (OpenCode desktop look), light and dark following the system.
+- A native desktop browser for Sessions from every Harness, built on Rune + `rune-kit` (ADR 0002), styled with `rune-theme-opencode` (OpenCode desktop look), light and dark following the system.
 - Full action parity with the TUI. Claude Code and Codex support every mutation (rename, archive/unarchive, duplicate, repath); Droid and OpenCode support what they support today. Actions a Session does not support are **hidden**, driven by a capability query in the library shared by TUI, `ah` and GUI.
 - macOS first. The TUI and `ah` stay cross-platform, first-class, and are migrated onto the shared library services rather than replaced.
 
@@ -32,9 +32,9 @@ Decisions from the design interview that are not recorded as ADRs. Terms are def
 
 ## Window layout
 
-- **Sidebar**: search field (⌘K), Harness segmented filter (All · Claude · Codex · Droid · OpenCode), mode toggle:
+- **Sidebar**: search field (⌘K), Harness filter (All · Claude · Codex · Droid · OpenCode · Antigravity), mode toggle:
   - *By Project*: collapsible Projects ordered by most recent Session, Top-level Sessions beneath.
-  - *By Date*: flat list with Today / Yesterday / This week / Earlier headers, Project name as a muted second line.
+  - *By Date* ("Recent"): flat list with Today / Yesterday / This week / Earlier headers, Project name as a muted second line. A "Sort by" picker switches between last activity (Updated) and start time (Created); the choice applies to ordering, date headers and row times, and is remembered.
   - Row: name, Harness glyph, relative time, Live Session dot. An **Archived** entry at the bottom switches to the archive scope.
   - Order is last activity, re-sorted only when the sidebar has been idle (no hover/scroll/focus) for ~2 s, with an animated reorder; the selected row keeps its screen position.
 - **Header**: Session name, Harness badge, Project · git branch · model · started · duration, `⋯` actions menu (also the sidebar row context menu): Resume ▸ (terminal / copy command), Rename, Archive/Unarchive, Duplicate, Repath, Transfer ▸, Export HTML, Reveal in Finder, Copy id. A details popover shows file path, id and other metadata.

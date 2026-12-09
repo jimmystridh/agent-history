@@ -45,11 +45,20 @@ pub struct Entry {
     pub project: Project,
     pub title: String,
     pub activity_ms: i64,
+    pub created_ms: i64,
 }
 
 impl Entry {
     pub fn key(&self) -> SessionKey {
         SessionKey::of(&self.meta)
+    }
+
+    /// The time the sidebar orders and dates this row by.
+    pub fn time_ms(&self, order: RecentOrder) -> i64 {
+        match order {
+            RecentOrder::Updated => self.activity_ms,
+            RecentOrder::Created => self.created_ms,
+        }
     }
 
     pub fn is_live(&self, now_ms: i64) -> bool {
@@ -76,6 +85,39 @@ impl SidebarMode {
             Self::ByDate
         } else {
             Self::ByProject
+        }
+    }
+}
+
+/// Which time the Recent list goes by: last activity or when it started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RecentOrder {
+    #[default]
+    Updated,
+    Created,
+}
+
+impl RecentOrder {
+    pub const ALL: [Self; 2] = [Self::Updated, Self::Created];
+
+    pub fn setting(self) -> &'static str {
+        match self {
+            Self::Updated => "updated",
+            Self::Created => "created",
+        }
+    }
+
+    pub fn from_setting(value: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|order| order.setting() == value)
+            .unwrap_or_default()
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Updated => "Updated",
+            Self::Created => "Created",
         }
     }
 }
@@ -108,9 +150,29 @@ pub struct Catalog {
     /// Session order inside the shown order, per key, for stable grouping.
     rank: HashMap<SessionKey, usize>,
     loaded: bool,
+    order_by: RecentOrder,
 }
 
 impl Catalog {
+    pub fn ordered_by(order_by: RecentOrder) -> Self {
+        Self {
+            order_by,
+            ..Self::default()
+        }
+    }
+
+    pub fn order_by(&self) -> RecentOrder {
+        self.order_by
+    }
+
+    /// Asked for by the person, so rows move at once rather than when idle.
+    pub fn set_order_by(&mut self, order_by: RecentOrder) {
+        if self.order_by != order_by {
+            self.order_by = order_by;
+            self.resort();
+        }
+    }
+
     pub fn is_loaded(&self) -> bool {
         self.loaded
     }
@@ -155,7 +217,7 @@ impl Catalog {
                 }
                 None => {
                     changed = true;
-                    new_keys.push((entry.activity_ms, key.clone()));
+                    new_keys.push((entry.time_ms(self.order_by), key.clone()));
                     self.entries.insert(key, entry);
                 }
             }
@@ -178,16 +240,16 @@ impl Catalog {
     pub fn needs_resort(&self) -> bool {
         self.order.windows(2).any(|pair| {
             let (a, b) = (&self.entries[&pair[0]], &self.entries[&pair[1]]);
-            a.activity_ms < b.activity_ms
+            a.time_ms(self.order_by) < b.time_ms(self.order_by)
         })
     }
 
     pub fn resort(&mut self) {
-        let entries = &self.entries;
+        let (entries, order_by) = (&self.entries, self.order_by);
         self.order.sort_by(|a, b| {
             entries[b]
-                .activity_ms
-                .cmp(&entries[a].activity_ms)
+                .time_ms(order_by)
+                .cmp(&entries[a].time_ms(order_by))
                 .then_with(|| a.order_key().cmp(&b.order_key()))
         });
         self.rerank();
@@ -218,7 +280,7 @@ impl Catalog {
         for entry in visible {
             let (key, title) = match mode {
                 SidebarMode::ByProject => project_group(&entry.project),
-                SidebarMode::ByDate => date_group(entry.activity_ms, now_ms),
+                SidebarMode::ByDate => date_group(entry.time_ms(self.order_by), now_ms),
             };
             let index = *group_index.entry(key.clone()).or_insert_with(|| {
                 groups.push((key, title, Vec::new()));
@@ -271,6 +333,7 @@ impl Catalog {
 fn same_row(a: &Entry, b: &Entry) -> bool {
     a.title == b.title
         && a.activity_ms == b.activity_ms
+        && a.created_ms == b.created_ms
         && a.project == b.project
         && a.meta.file == b.meta.file
         && a.meta.git_branch == b.meta.git_branch
@@ -403,7 +466,11 @@ pub fn load(
         .zip(previews)
         .map(|(meta, preview)| {
             let project = resolver.resolve(meta.path.as_deref());
-            let activity_ms = preview.last_activity_ms.or(meta.created_at).unwrap_or(0);
+            let created_ms = meta.created_at.unwrap_or(0);
+            let activity_ms = preview
+                .last_activity_ms
+                .or(meta.updated_at)
+                .unwrap_or(created_ms);
             let title = [
                 meta.custom_title.as_deref(),
                 preview.title.as_deref(),
@@ -423,6 +490,7 @@ pub fn load(
                 project,
                 title,
                 activity_ms,
+                created_ms,
             }
         })
         .collect()
@@ -488,6 +556,7 @@ mod tests {
             project: Project::Directory(PathBuf::from(project)),
             title: id.into(),
             activity_ms,
+            created_ms: activity_ms,
         }
     }
 
@@ -521,6 +590,36 @@ mod tests {
         catalog.resort();
         assert_eq!(shown(&catalog), ["c", "a", "b"]);
         assert!(!catalog.needs_resort());
+    }
+
+    #[test]
+    fn created_order_ranks_and_dates_rows_by_their_start() {
+        let day = 86_400_000;
+        let now = 40 * day;
+        let started = |id, created_ms, activity_ms| Entry {
+            created_ms,
+            activity_ms,
+            ..entry(id, "/p", activity_ms)
+        };
+        let mut catalog = Catalog::default();
+        catalog.merge(vec![
+            started("old-but-busy", now - 20 * day, now),
+            started("new-and-quiet", now - 2 * day, now - 2 * day),
+        ]);
+        assert_eq!(shown(&catalog), ["old-but-busy", "new-and-quiet"]);
+
+        catalog.set_order_by(RecentOrder::Created);
+
+        assert_eq!(shown(&catalog), ["new-and-quiet", "old-but-busy"]);
+        let groups: Vec<String> = catalog
+            .items(SidebarMode::ByDate, None, &HashSet::new(), now)
+            .into_iter()
+            .filter_map(|item| match item {
+                SidebarItem::Group { title, .. } => Some(title),
+                SidebarItem::Session(_) => None,
+            })
+            .collect();
+        assert_eq!(groups, ["This week", "Earlier"]);
     }
 
     #[test]
