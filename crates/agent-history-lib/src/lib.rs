@@ -22,6 +22,7 @@ mod formatting;
 
 pub mod codex;
 pub mod codex_store;
+pub mod codex_write;
 pub mod error;
 pub mod factory;
 pub mod harness;
@@ -37,6 +38,7 @@ pub mod writer;
 
 pub use codex::CodexReader;
 pub use codex_store::CodexHome;
+pub use codex_write::{CodexChange, CodexWriter};
 pub use error::{HistoryError, Result};
 pub use factory::FactoryReader;
 pub use harness::Harness;
