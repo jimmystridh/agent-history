@@ -1,19 +1,15 @@
-use agent_history_lib::Harness;
+use agent_history_lib::{Harness, Settings};
 use anyhow::Result;
 use serde_json::{json, Map, Value};
-use std::fs;
-use std::path::PathBuf;
 
 use crate::rows::SortKey;
 
-const DEFAULT_CLAUDE_COMMAND: &str = "claude";
-const DEFAULT_CODEX_COMMAND: &str = "codex";
-const DEFAULT_DROID_COMMAND: &str = "droid";
-const DEFAULT_OPENCODE_COMMAND: &str = "opencode";
-
+/// The TUI's view of the shared settings file. Only keys it changed are
+/// written back, so the desktop app's keys survive.
 #[derive(Debug, Clone, Default)]
 struct ConfigFile {
     values: Map<String, Value>,
+    changes: Vec<(String, Option<Value>)>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -23,9 +19,6 @@ enum ConfigKey {
     SortDesc,
     FilterPath,
     ClaudeCommand,
-    CodexCommand,
-    DroidCommand,
-    OpencodeCommand,
     QuitAfterLaunch,
     GroupedMode,
     HarnessFilter,
@@ -33,36 +26,33 @@ enum ConfigKey {
 
 impl ConfigFile {
     fn read() -> Self {
-        let Some(dir) = config_dir() else {
-            return Self::default();
-        };
+        Self::from_values(Settings::discover().read())
+    }
 
-        let Ok(text) = fs::read_to_string(dir.join("config.json")) else {
-            return Self::default();
-        };
-
-        match serde_json::from_str::<Value>(&text) {
-            Ok(value) => Self::from_value(value),
-            Err(_) => Self::default(),
+    fn from_values(values: Map<String, Value>) -> Self {
+        Self {
+            values,
+            changes: Vec::new(),
         }
     }
 
+    #[cfg(test)]
     fn from_value(value: Value) -> Self {
         match value {
-            Value::Object(values) => Self { values },
+            Value::Object(values) => Self::from_values(values),
             _ => Self::default(),
         }
     }
 
     fn write(&self) -> Result<()> {
-        if let Some(dir) = config_dir() {
-            fs::create_dir_all(&dir)?;
-            fs::write(
-                dir.join("config.json"),
-                serde_json::to_string_pretty(&Value::Object(self.values.clone()))?,
-            )?;
-        }
-
+        Settings::discover().update(|values| {
+            for (key, value) in &self.changes {
+                match value {
+                    Some(value) => values.insert(key.clone(), value.clone()),
+                    None => values.remove(key),
+                };
+            }
+        })?;
         Ok(())
     }
 
@@ -86,15 +76,24 @@ impl ConfigFile {
     }
 
     fn set_bool(&mut self, key: ConfigKey, value: bool) {
-        self.values.insert(key.as_str().to_string(), json!(value));
+        self.set(key, Some(json!(value)));
     }
 
     fn set_string(&mut self, key: ConfigKey, value: &str) {
-        self.values.insert(key.as_str().to_string(), json!(value));
+        self.set(key, Some(json!(value)));
     }
 
     fn remove(&mut self, key: ConfigKey) {
-        self.values.remove(key.as_str());
+        self.set(key, None);
+    }
+
+    fn set(&mut self, key: ConfigKey, value: Option<Value>) {
+        let key = key.as_str().to_string();
+        match &value {
+            Some(value) => self.values.insert(key.clone(), value.clone()),
+            None => self.values.remove(&key),
+        };
+        self.changes.push((key, value));
     }
 
     #[cfg(test)]
@@ -111,9 +110,6 @@ impl ConfigKey {
             ConfigKey::SortDesc => "sort_desc",
             ConfigKey::FilterPath => "filter_path",
             ConfigKey::ClaudeCommand => "claude_command",
-            ConfigKey::CodexCommand => "codex_command",
-            ConfigKey::DroidCommand => "droid_command",
-            ConfigKey::OpencodeCommand => "opencode_command",
             ConfigKey::QuitAfterLaunch => "quit_after_launch",
             ConfigKey::GroupedMode => "grouped_mode",
             ConfigKey::HarnessFilter => "harness_filter",
@@ -161,25 +157,13 @@ pub(crate) fn save_filter_pref(path: Option<&str>) -> Result<()> {
 }
 
 pub(crate) fn load_claude_command_pref() -> String {
-    load_command_pref(ConfigKey::ClaudeCommand, DEFAULT_CLAUDE_COMMAND)
+    Settings::discover().harness_command(Harness::Claude)
 }
 
 pub(crate) fn save_claude_command_pref(command: &str) -> Result<()> {
     let mut config = ConfigFile::read();
     config.set_string(ConfigKey::ClaudeCommand, command);
     config.write()
-}
-
-pub(crate) fn load_codex_command_pref() -> String {
-    load_command_pref(ConfigKey::CodexCommand, DEFAULT_CODEX_COMMAND)
-}
-
-pub(crate) fn load_droid_command_pref() -> String {
-    load_command_pref(ConfigKey::DroidCommand, DEFAULT_DROID_COMMAND)
-}
-
-pub(crate) fn load_opencode_command_pref() -> String {
-    load_command_pref(ConfigKey::OpencodeCommand, DEFAULT_OPENCODE_COMMAND)
 }
 
 pub(crate) fn load_quit_after_launch_pref() -> bool {
@@ -216,14 +200,6 @@ pub(crate) fn save_harness_filter_pref(filter: Option<Harness>) -> Result<()> {
     }
 
     config.write()
-}
-
-fn config_dir() -> Option<PathBuf> {
-    dirs::home_dir().map(|home| home.join(".config").join("agent-history"))
-}
-
-fn load_command_pref(key: ConfigKey, default: &str) -> String {
-    ConfigFile::read().string(key, default)
 }
 
 fn sort_key_from_config(key: &str) -> SortKey {
@@ -295,10 +271,7 @@ mod tests {
         let config = ConfigFile::from_value(json!(["not", "an", "object"]));
 
         assert!(config.bool(ConfigKey::Watcher, true));
-        assert_eq!(
-            config.string(ConfigKey::ClaudeCommand, DEFAULT_CLAUDE_COMMAND),
-            DEFAULT_CLAUDE_COMMAND
-        );
+        assert_eq!(config.string(ConfigKey::ClaudeCommand, "claude"), "claude");
     }
 
     #[test]
@@ -309,10 +282,7 @@ mod tests {
         }));
 
         assert!(config.bool(ConfigKey::Watcher, true));
-        assert_eq!(
-            config.string(ConfigKey::ClaudeCommand, DEFAULT_CLAUDE_COMMAND),
-            DEFAULT_CLAUDE_COMMAND
-        );
+        assert_eq!(config.string(ConfigKey::ClaudeCommand, "claude"), "claude");
     }
 
     #[test]

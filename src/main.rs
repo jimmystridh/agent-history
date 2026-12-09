@@ -7,7 +7,6 @@ mod demo_data;
 mod first_message;
 mod first_message_preview;
 mod fs_watch;
-mod html_export;
 mod list_keys;
 mod message_format;
 mod modal_render;

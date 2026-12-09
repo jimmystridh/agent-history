@@ -1,10 +1,21 @@
-use agent_history_lib::{Part, Role, ToolCall, ToolStatus, Transcript};
-use anyhow::Result;
+//! Standalone HTML export of a Transcript.
+
 use pulldown_cmark::{html, Event, Options, Parser};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-pub(crate) fn export_html(title: &str, cwd: &str, transcript: &Transcript) -> Result<PathBuf> {
+use crate::error::Result;
+use crate::transcript::{Part, Role, ToolCall, ToolStatus, Transcript};
+
+/// Writes `<dir>/conversation-<title>.html` and returns its path.
+pub fn export_html(dir: &Path, title: &str, cwd: &str, transcript: &Transcript) -> Result<PathBuf> {
+    fs::create_dir_all(dir)?;
+    let file = dir.join(export_filename(title));
+    fs::write(&file, render_html(title, cwd, transcript))?;
+    Ok(file)
+}
+
+pub fn render_html(title: &str, cwd: &str, transcript: &Transcript) -> String {
     let mut body = String::new();
     for turn in &transcript.turns {
         let (class, heading) = match turn.role {
@@ -34,12 +45,7 @@ pub(crate) fn export_html(title: &str, cwd: &str, transcript: &Transcript) -> Re
         ));
     }
 
-    let doc = format!("<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width, initial-scale=1'><title>{}</title><style>:root{{color-scheme:light dark}}body{{font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Helvetica,Arial,sans-serif;margin:0;padding:24px;line-height:1.6}}header{{position:sticky;top:0;background:var(--bg,#fff);padding:12px 0 16px 0}}h1{{margin:0 0 4px 0;font-size:20px}}.meta{{color:#666;font-size:12px;margin-bottom:12px}}.msg{{margin:14px 0;padding:12px;border-radius:8px;border:1px solid #ddd}}.role-user{{background:rgba(46,204,113,0.08)}}.role-assistant{{background:rgba(52,152,219,0.08)}}.msg h2{{margin:0 0 8px 0;font-size:14px}}pre,code{{font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, Liberation Mono, Courier New, monospace}}pre{{background:#111;color:#eee;padding:12px;border-radius:6px;overflow:auto}}.content p{{margin:0 0 10px}}.content ul,.content ol{{padding-left:22px}}.content blockquote{{margin:8px 0;padding-left:10px;border-left:3px solid #ccc;color:#555}}</style></head><body><header><h1>{}</h1><div class='meta'>Path: {}</div></header>{}</body></html>", esc(title), esc(title), esc(cwd), body);
-    let out_dir = std::env::current_dir()?.join("exports");
-    fs::create_dir_all(&out_dir)?;
-    let file = out_dir.join(export_filename(title));
-    fs::write(&file, doc)?;
-    Ok(file)
+    format!("<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width, initial-scale=1'><title>{}</title><style>:root{{color-scheme:light dark}}body{{font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Helvetica,Arial,sans-serif;margin:0;padding:24px;line-height:1.6}}header{{position:sticky;top:0;background:var(--bg,#fff);padding:12px 0 16px 0}}h1{{margin:0 0 4px 0;font-size:20px}}.meta{{color:#666;font-size:12px;margin-bottom:12px}}.msg{{margin:14px 0;padding:12px;border-radius:8px;border:1px solid #ddd}}.role-user{{background:rgba(46,204,113,0.08)}}.role-assistant{{background:rgba(52,152,219,0.08)}}.msg h2{{margin:0 0 8px 0;font-size:14px}}.notice{{color:#888;font-style:italic}}.tool summary{{cursor:pointer;font-family:ui-monospace,Menlo,monospace;font-size:13px}}pre,code{{font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, Liberation Mono, Courier New, monospace}}pre{{background:#111;color:#eee;padding:12px;border-radius:6px;overflow:auto}}.content p{{margin:0 0 10px}}.content ul,.content ol{{padding-left:22px}}.content blockquote{{margin:8px 0;padding-left:10px;border-left:3px solid #ccc;color:#555}}</style></head><body><header><h1>{}</h1><div class='meta'>Path: {}</div></header>{}</body></html>", esc(title), esc(title), esc(cwd), body)
 }
 
 fn tool_call_html(call: &ToolCall) -> String {
@@ -49,8 +55,19 @@ fn tool_call_html(call: &ToolCall) -> String {
         ToolStatus::Succeeded => "",
     };
     let output = call.output.as_deref().unwrap_or("");
+    let edits: String = call
+        .edits
+        .iter()
+        .map(|edit| {
+            let (added, removed) = edit.change.line_stats();
+            format!(
+                "<div class=\"edit\">{} +{added} \u{2212}{removed}</div>",
+                esc(&edit.path)
+            )
+        })
+        .collect();
     format!(
-        "<details class=\"tool\"><summary>{}: {}{} ({} lines)</summary><pre><code>{}</code></pre></details>",
+        "<details class=\"tool\"><summary>{}: {}{} ({} lines)</summary>{edits}<pre><code>{}</code></pre></details>",
         esc(&call.name),
         esc(&call.target),
         status,

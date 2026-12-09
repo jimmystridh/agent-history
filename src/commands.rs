@@ -1,7 +1,6 @@
 use anyhow::Result;
 
 use crate::app::App;
-use crate::html_export::export_html;
 use crate::session_actions::{
     archive_selected_session, unarchive_selected_session, undo_last_archive,
 };
@@ -87,7 +86,12 @@ fn export_selected_session(app: &mut App) {
     let Some(messages) = app.load_messages_for_row(&row) else {
         return;
     };
-    if let Ok(path) = export_html(&row.id, &row.path, &messages) {
+    let Ok(dir) = std::env::current_dir() else {
+        return;
+    };
+    if let Ok(path) =
+        agent_history_lib::export_html(&dir.join("exports"), &row.id, &row.path, &messages)
+    {
         let _ = open::that(path);
     }
 }

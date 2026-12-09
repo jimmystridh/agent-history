@@ -1,10 +1,9 @@
-use agent_history_lib::{sort_conversations_by_earliest, ChatReader};
+use agent_history_lib::{export_html, sort_conversations_by_earliest, ChatReader};
 use anyhow::Result;
 use std::path::PathBuf;
 use tempfile::TempDir;
 
 use crate::demo_data::setup_demo_data;
-use crate::html_export::export_html;
 use crate::shell_integration::print_shell_init;
 
 pub(crate) struct StartupContext {
@@ -166,14 +165,24 @@ fn export_oldest_conversation(reader: &ChatReader) -> Result<()> {
     sort_conversations_by_earliest(&mut list);
     let pick = &list[0];
     let (meta, transcript) = reader.get_transcript_by_id(&pick.id)?;
-    let path = export_html(&pick.id, &meta.path.unwrap_or_default(), &transcript)?;
+    let path = export_html(
+        &std::env::current_dir()?.join("exports"),
+        &pick.id,
+        &meta.path.unwrap_or_default(),
+        &transcript,
+    )?;
     println!("Exported: {}", path.display());
     Ok(())
 }
 
 fn export_conversation_by_id(reader: &ChatReader, id: &str) -> Result<()> {
     let (meta, transcript) = reader.get_transcript_by_id(id)?;
-    let path = export_html(id, &meta.path.unwrap_or_default(), &transcript)?;
+    let path = export_html(
+        &std::env::current_dir()?.join("exports"),
+        id,
+        &meta.path.unwrap_or_default(),
+        &transcript,
+    )?;
     println!("Exported: {}", path.display());
     Ok(())
 }

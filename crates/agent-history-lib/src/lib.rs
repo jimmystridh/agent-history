@@ -24,6 +24,7 @@ pub mod codex;
 pub mod codex_store;
 pub mod codex_write;
 pub mod error;
+pub mod export;
 pub mod factory;
 pub mod harness;
 pub mod index;
@@ -32,7 +33,9 @@ pub mod operations;
 pub mod paths;
 pub mod project;
 pub mod reader;
+pub mod resume;
 pub mod session;
+pub mod settings;
 pub mod transcript;
 pub mod transfer;
 pub mod unified;
@@ -42,6 +45,7 @@ pub use codex::CodexReader;
 pub use codex_store::CodexHome;
 pub use codex_write::{CodexChange, CodexWriter};
 pub use error::{HistoryError, Result};
+pub use export::{export_html, render_html};
 pub use factory::FactoryReader;
 pub use harness::Harness;
 pub use index::{
@@ -54,7 +58,9 @@ pub use paths::{
 };
 pub use project::{Project, ProjectResolver};
 pub use reader::{short_path, sort_conversations_by_earliest, ChatReader, ConversationMeta};
+pub use resume::ResumeCommand;
 pub use session::{SessionKind, SessionLocator, SessionScope};
+pub use settings::Settings;
 pub use transcript::{
     ChildRef, EditChange, FileEdit, Part, Role, TokenUsage, ToolCall, ToolKind, ToolStatus,
     Transcript, Turn,
