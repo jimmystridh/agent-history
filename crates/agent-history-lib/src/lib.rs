@@ -1,7 +1,8 @@
 //! agent-history-lib - Library for reading agent coding session history.
 //!
 //! Supports Claude Code (`~/.claude`), OpenAI Codex CLI (`~/.codex`),
-//! Factory Droid (`~/.factory`), and OpenCode (`~/.local/share/opencode`).
+//! Factory Droid (`~/.factory`), OpenCode (`~/.local/share/opencode`) and
+//! Google Antigravity (`~/.gemini`).
 //!
 //! # Example
 //!
@@ -16,11 +17,13 @@
 //! }
 //! ```
 
+mod antigravity_pb;
 mod claude_parse;
 mod codex_parse;
 mod formatting;
 mod injected;
 
+pub mod antigravity;
 pub mod codex;
 pub mod codex_store;
 pub mod codex_write;
@@ -47,6 +50,7 @@ pub mod transfer;
 pub mod unified;
 pub mod writer;
 
+pub use antigravity::AntigravityReader;
 pub use codex::CodexReader;
 pub use codex_store::CodexHome;
 pub use codex_write::{CodexChange, CodexWriter};

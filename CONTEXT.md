@@ -7,7 +7,7 @@ A unified viewer over the local session history of several coding-agent tools, s
 ### Sources
 
 **Harness**:
-A coding-agent tool whose local history agent-history reads: Claude Code, Codex, Droid, or OpenCode.
+A coding-agent tool whose local history agent-history reads: Claude Code, Codex, Droid, OpenCode, or Antigravity.
 _Avoid_: Provider, agent, backend, source
 
 **Session**:

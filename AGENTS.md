@@ -10,6 +10,7 @@ Guidelines for AI agents working on `agent-history`, a TUI for exploring agent c
   - **OpenAI Codex CLI** — `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`
   - **Factory Droid** — `~/.factory/sessions/<encoded-path>/*.jsonl` and `~/.factory/missions/<uuid>/`
   - **OpenCode** — `~/.local/share/opencode/opencode.db` (SQLite)
+  - **Google Antigravity** — `~/.gemini/antigravity*/conversations/<id>.db` (SQLite of protobuf steps; titles from `~/.gemini/antigravity-cli/conversation_summaries.db`)
 - **Language**: Rust (Edition 2021)
 - **Binary names**: `agent-history` (TUI), `ah` (CLI)
 - **Architecture**: Single-binary TUI with async background workers for sorting, searching, and file watching; a library crate (`agent-history-lib`) provides per-harness readers and a unified `AgentHistory` aggregator
@@ -237,8 +238,10 @@ crates/agent-history-lib/src/
   codex.rs     # OpenAI Codex CLI reader (~/.codex/sessions)
   factory.rs   # Factory Droid reader (sessions + missions)
   opencode.rs  # OpenCode SQLite reader
+  antigravity.rs     # Antigravity reader (SQLite + protobuf steps)
+  antigravity_pb.rs  # The protobuf messages it decodes, field numbers from the `agy` binary
   unified.rs   # AgentHistory aggregator across all harnesses
-  harness.rs   # Harness enum (Claude/Codex/Droid/Opencode)
+  harness.rs   # Harness enum (Claude/Codex/Droid/Opencode/Antigravity)
   paths.rs     # Path encoding / archive helpers
   index.rs     # Claude session-index cache
   writer.rs    # Claude archive/rename/duplicate/repath operations

@@ -34,6 +34,7 @@ enum HarnessArg {
     Codex,
     Droid,
     Opencode,
+    Antigravity,
 }
 
 impl From<HarnessArg> for Harness {
@@ -43,6 +44,7 @@ impl From<HarnessArg> for Harness {
             HarnessArg::Codex => Harness::Codex,
             HarnessArg::Droid => Harness::Droid,
             HarnessArg::Opencode => Harness::Opencode,
+            HarnessArg::Antigravity => Harness::Antigravity,
         }
     }
 }

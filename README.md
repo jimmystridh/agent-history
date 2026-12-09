@@ -3,7 +3,8 @@
 Browse local coding-agent session history from one terminal UI.
 
 `agent-history` gives you a unified, fast, keyboard-driven view over conversations
-created by Claude Code, OpenAI Codex CLI, Factory Droid, and OpenCode. It reads
+created by Claude Code, OpenAI Codex CLI, Factory Droid, OpenCode and Google
+Antigravity. It reads
 your existing local session files and databases, normalizes them into one list,
 and lets you search, inspect, resume, archive, and export sessions without
 remembering where each harness stores its history.
@@ -19,10 +20,11 @@ searching, and mutating supported sessions.
 | OpenAI Codex CLI | `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` |
 | Factory Droid | `~/.factory/sessions/<encoded-path>/*.jsonl` and `~/.factory/missions/<uuid>/` |
 | OpenCode | `~/.local/share/opencode/opencode.db` |
+| Google Antigravity (IDE and `agy` CLI) | `~/.gemini/antigravity*/conversations/<id>.db`, titled by `~/.gemini/antigravity-cli/conversation_summaries.db` |
 
 ## Features
 
-- Unified session list across Claude Code, Codex, Droid, and OpenCode
+- Unified session list across Claude Code, Codex, Droid, OpenCode and Antigravity
 - Per-harness badges and filtering
 - Group sessions by working directory
 - Sort by created time, path, or last message time
@@ -185,8 +187,8 @@ ah repath <session-id> /path/to/project
 ```
 
 Transfer targets currently supported by `ah transfer` are `claude`, `codex`,
-and `droid`. OpenCode can be used as a source, but writing into OpenCode is not
-supported because its history is stored in SQLite.
+and `droid`. OpenCode and Antigravity can be used as sources, but writing into
+them is not supported because their history is stored in SQLite.
 
 Use `ah --help` or `ah <command> --help` for the full command surface.
 
@@ -203,7 +205,7 @@ The project has three Rust crates:
 
 The library crate owns the durable model:
 
-- `Harness` identifies the producer: Claude, Codex, Droid, or OpenCode.
+- `Harness` identifies the producer: Claude, Codex, Droid, OpenCode, or Antigravity.
 - `SessionKind` distinguishes file-backed sessions, Factory missions, and OpenCode rows.
 - `SessionLocator` is a typed locator used to fetch transcripts without leaking storage details into UI or CLI code.
 - `AgentHistory` aggregates all harness readers and exposes live/archive listing and transcript lookup.

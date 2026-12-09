@@ -132,6 +132,7 @@ fn command_key(harness: Harness) -> &'static str {
         Harness::Codex => "codex_command",
         Harness::Droid => "droid_command",
         Harness::Opencode => "opencode_command",
+        Harness::Antigravity => "antigravity_command",
     }
 }
 
@@ -141,6 +142,7 @@ fn default_command(harness: Harness) -> &'static str {
         Harness::Codex => "codex",
         Harness::Droid => "droid",
         Harness::Opencode => "opencode",
+        Harness::Antigravity => "agy",
     }
 }
 

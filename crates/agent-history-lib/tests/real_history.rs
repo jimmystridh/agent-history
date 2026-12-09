@@ -163,3 +163,41 @@ fn building_the_search_index_over_real_history() {
         size / 1_000_000
     );
 }
+
+#[test]
+#[ignore]
+fn antigravity_conversations_list_with_titles_and_parse() {
+    let history = AgentHistory::new();
+    let started = std::time::Instant::now();
+    let sessions = history.list_sessions(Some(Harness::Antigravity));
+    let listed_in = started.elapsed();
+    let titled = sessions.iter().filter(|m| m.custom_title.is_some()).count();
+    let mut calls = 0;
+    let mut empty = 0;
+    for meta in &sessions {
+        let transcript = history
+            .get_transcript_for(&meta.locator())
+            .unwrap_or_else(|e| panic!("{}: {e}", meta.id));
+        calls += transcript.tool_calls().count();
+        empty += usize::from(transcript.turns.is_empty());
+    }
+    println!(
+        "antigravity sessions={} titled={titled} tool_calls={calls} empty={empty} listed_in={listed_in:?}",
+        sessions.len()
+    );
+    for meta in sessions
+        .iter()
+        .filter(|m| m.created_at.is_none() || m.custom_title.is_none())
+        .take(8)
+    {
+        println!(
+            "  {} created={:?} title={:?} summary={:?} file={}",
+            meta.id,
+            meta.created_at,
+            meta.custom_title,
+            meta.summary.as_deref().map(|s| &s[..s.len().min(60)]),
+            meta.file.display()
+        );
+    }
+    assert!(sessions.iter().all(|m| m.created_at.is_some()));
+}

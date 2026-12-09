@@ -12,6 +12,8 @@ pub enum Harness {
     Droid,
     /// OpenCode (`~/.local/share/opencode`).
     Opencode,
+    /// Google Antigravity IDE and `agy` CLI (`~/.gemini/antigravity*`).
+    Antigravity,
 }
 
 impl Harness {
@@ -22,6 +24,7 @@ impl Harness {
             Harness::Codex => "Codex",
             Harness::Droid => "Droid",
             Harness::Opencode => "OpenCode",
+            Harness::Antigravity => "Antigravity",
         }
     }
 
@@ -32,6 +35,7 @@ impl Harness {
             Harness::Codex => "CX",
             Harness::Droid => "DR",
             Harness::Opencode => "OC",
+            Harness::Antigravity => "AG",
         }
     }
 
@@ -42,6 +46,7 @@ impl Harness {
             Harness::Codex,
             Harness::Droid,
             Harness::Opencode,
+            Harness::Antigravity,
         ]
     }
 }

@@ -10,6 +10,7 @@ pub(crate) fn harness_color(harness: Harness) -> Color {
         Harness::Codex => Color::Rgb(166, 227, 161),
         Harness::Droid => Color::Rgb(203, 166, 247),
         Harness::Opencode => Color::Rgb(137, 220, 235),
+        Harness::Antigravity => Color::Rgb(137, 180, 250),
     }
 }
 

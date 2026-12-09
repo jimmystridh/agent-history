@@ -210,6 +210,7 @@ pub(crate) fn render_picker_modal(f: &mut ratatui::Frame, area: Rect, app: &App)
                 Some(agent_history_lib::Harness::Codex) => 2,
                 Some(agent_history_lib::Harness::Droid) => 3,
                 Some(agent_history_lib::Harness::Opencode) => 4,
+                Some(agent_history_lib::Harness::Antigravity) => 5,
             };
             let opts = vec![
                 ("All Harnesses", current == 0),
@@ -217,6 +218,7 @@ pub(crate) fn render_picker_modal(f: &mut ratatui::Frame, area: Rect, app: &App)
                 ("Codex", current == 2),
                 ("Droid", current == 3),
                 ("OpenCode", current == 4),
+                ("Antigravity", current == 5),
             ];
             (" Harness ", opts)
         }

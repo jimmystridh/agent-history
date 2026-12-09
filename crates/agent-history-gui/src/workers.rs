@@ -8,8 +8,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use agent_history_lib::{
-    AgentHistory, ConversationMeta, HistoryRoots, IndexProgress, ProjectResolver, SearchHit,
-    SearchIndex, SessionLocator, SessionScope, SyncStats, TailChange, Transcript,
+    AgentHistory, AntigravityReader, ConversationMeta, HistoryRoots, IndexProgress,
+    ProjectResolver, SearchHit, SearchIndex, SessionLocator, SessionScope, SyncStats, TailChange,
+    Transcript,
 };
 use rune::Waker;
 
@@ -453,6 +454,18 @@ fn watch(
     ];
     for directory in directories.iter().filter(|dir| dir.is_dir()) {
         let _ = watcher.watch(directory, RecursiveMode::Recursive);
+    }
+    // `~/.gemini` also holds caches and logs that change constantly; only the
+    // conversation files and the summaries database describe sessions.
+    let antigravity = AntigravityReader::with_home(roots.gemini_home.clone());
+    let summaries = antigravity.summaries_db();
+    for directory in antigravity
+        .conversation_dirs()
+        .into_iter()
+        .chain(summaries.parent().map(std::path::Path::to_path_buf))
+        .filter(|dir| dir.is_dir())
+    {
+        let _ = watcher.watch(&directory, RecursiveMode::NonRecursive);
     }
     Some(watcher)
 }

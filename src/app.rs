@@ -684,6 +684,7 @@ impl App {
             Some(Harness::Codex) => 2,
             Some(Harness::Droid) => 3,
             Some(Harness::Opencode) => 4,
+            Some(Harness::Antigravity) => 5,
         };
     }
 
@@ -727,7 +728,8 @@ impl App {
                     1 => Some(Harness::Claude),
                     2 => Some(Harness::Codex),
                     3 => Some(Harness::Droid),
-                    _ => Some(Harness::Opencode),
+                    4 => Some(Harness::Opencode),
+                    _ => Some(Harness::Antigravity),
                 };
                 if new_filter != self.harness_filter {
                     self.harness_filter = new_filter;

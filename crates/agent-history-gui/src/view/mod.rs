@@ -178,6 +178,7 @@ pub fn harness_mark(harness: Harness, size: f32, k: &Kit) -> El {
         Harness::Claude => Some("anthropic"),
         Harness::Codex => Some("openai"),
         Harness::Opencode => Some("opencode"),
+        Harness::Antigravity => Some("google"),
         Harness::Droid => None,
     };
     match provider.and_then(provider_icons::named) {

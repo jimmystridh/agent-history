@@ -274,6 +274,7 @@ fn harness_name(harness: Harness) -> &'static str {
         Harness::Codex => "codex",
         Harness::Droid => "droid",
         Harness::Opencode => "opencode",
+        Harness::Antigravity => "antigravity",
     }
 }
 
@@ -294,6 +295,13 @@ fn stamp(history: &AgentHistory, meta: &ConversationMeta) -> String {
                 .session_updated_at(&id)
                 .unwrap_or(0)
         );
+    }
+    if meta.harness == Harness::Antigravity {
+        let (len, modified) = crate::antigravity::content_stamp(&meta.file);
+        let modified = modified
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_nanos());
+        return format!("{}:{len}:{modified}", meta.file.display());
     }
     let path = if meta.kind.is_factory_mission() {
         meta.file.join("progress_log.jsonl")

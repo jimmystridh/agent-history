@@ -82,6 +82,7 @@ fn resume_args(harness: Harness, session_id: &str) -> [String; 2] {
         Harness::Claude | Harness::Droid => "--resume",
         Harness::Codex => "resume",
         Harness::Opencode => "--session",
+        Harness::Antigravity => "--conversation",
     };
     [flag.into(), session_id.into()]
 }

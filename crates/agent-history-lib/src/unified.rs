@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::antigravity::AntigravityReader;
 use crate::codex::CodexReader;
 use crate::codex_store::CodexHome;
 use crate::error::{HistoryError, Result};
@@ -20,6 +21,8 @@ pub struct HistoryRoots {
     pub codex_home: PathBuf,
     pub factory_home: PathBuf,
     pub opencode_db: PathBuf,
+    /// `~/.gemini`, home of the Antigravity IDE and CLI.
+    pub gemini_home: PathBuf,
     /// agent-history's own data: search index, backups.
     pub data_dir: PathBuf,
 }
@@ -43,17 +46,20 @@ impl HistoryRoots {
                 .join("share")
                 .join("opencode")
                 .join("opencode.db"),
+            gemini_home: home.join(".gemini"),
             data_dir: home.join(".local").join("share").join("agent-history"),
         }
     }
 }
 
-/// Aggregates session history from Claude Code, Codex, Droid, and OpenCode.
+/// Aggregates session history from Claude Code, Codex, Droid, OpenCode and
+/// Antigravity.
 pub struct AgentHistory {
     claude: ChatReader,
     codex: CodexReader,
     factory: FactoryReader,
     opencode: OpenCodeReader,
+    antigravity: AntigravityReader,
     data_dir: PathBuf,
 }
 
@@ -69,6 +75,7 @@ impl AgentHistory {
             codex: CodexReader::with_home(CodexHome::at(roots.codex_home)),
             factory: FactoryReader::with_root(roots.factory_home),
             opencode: OpenCodeReader::with_db(roots.opencode_db),
+            antigravity: AntigravityReader::with_home(roots.gemini_home),
             data_dir: roots.data_dir,
         }
     }
@@ -106,6 +113,10 @@ impl AgentHistory {
 
     pub fn opencode_reader(&self) -> &OpenCodeReader {
         &self.opencode
+    }
+
+    pub fn antigravity_reader(&self) -> &AntigravityReader {
+        &self.antigravity
     }
 
     /// List sessions from all harnesses, optionally filtered to one harness.
@@ -150,6 +161,11 @@ impl AgentHistory {
                 out.extend(list);
             }
         }
+        if want(Harness::Antigravity) {
+            if let Ok(list) = self.antigravity.list_sessions() {
+                out.extend(list);
+            }
+        }
         out
     }
 
@@ -179,7 +195,7 @@ impl AgentHistory {
         child: &ChildRef,
     ) -> Option<SessionLocator> {
         match parent.harness {
-            Harness::Claude | Harness::Droid => child
+            Harness::Claude | Harness::Droid | Harness::Antigravity => child
                 .file
                 .clone()
                 .map(|file| SessionLocator::file_session(child.id.clone(), parent.harness, file)),
@@ -217,6 +233,7 @@ impl AgentHistory {
             SessionLocator::FactorySession { file, .. } => FactoryReader::parse_session_file(file),
             SessionLocator::FactoryMission { file, .. } => FactoryReader::parse_mission(file),
             SessionLocator::OpenCode { id, .. } => self.opencode.get_transcript_by_id(id),
+            SessionLocator::Antigravity { file, .. } => self.antigravity.parse_file(file),
         }
     }
 
@@ -231,7 +248,7 @@ impl AgentHistory {
             Harness::Claude | Harness::Codex => ChatReader::latest_message_time_ms(&meta.file),
             Harness::Droid if meta.kind == SessionKind::FactoryMission => meta.created_at,
             Harness::Droid => ChatReader::latest_message_time_ms(&meta.file),
-            Harness::Opencode => meta.created_at,
+            Harness::Opencode | Harness::Antigravity => meta.created_at,
         }
     }
 

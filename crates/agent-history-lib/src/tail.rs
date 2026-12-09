@@ -106,6 +106,10 @@ impl AgentHistory {
             SessionLocator::FactoryMission { file, .. } => {
                 file_stamp(&file.join("progress_log.jsonl"))
             }
+            SessionLocator::Antigravity { file, .. } => {
+                let (len, modified) = crate::antigravity::content_stamp(file);
+                Some(Stamp::File { len, modified })
+            }
             other => file_stamp(other.file()),
         }
     }

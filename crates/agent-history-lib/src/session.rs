@@ -34,6 +34,7 @@ pub enum SessionLocator {
     FactorySession { id: String, file: PathBuf },
     FactoryMission { id: String, file: PathBuf },
     OpenCode { id: String, file: PathBuf },
+    Antigravity { id: String, file: PathBuf },
 }
 
 impl SessionLocator {
@@ -43,6 +44,7 @@ impl SessionLocator {
             Harness::Codex => Self::CodexFile { id, file },
             Harness::Droid => Self::FactorySession { id, file },
             Harness::Opencode => Self::OpenCode { id, file },
+            Harness::Antigravity => Self::Antigravity { id, file },
         }
     }
 
@@ -56,7 +58,8 @@ impl SessionLocator {
             | Self::CodexFile { id, .. }
             | Self::FactorySession { id, .. }
             | Self::FactoryMission { id, .. }
-            | Self::OpenCode { id, .. } => id,
+            | Self::OpenCode { id, .. }
+            | Self::Antigravity { id, .. } => id,
         }
     }
 
@@ -66,7 +69,8 @@ impl SessionLocator {
             | Self::CodexFile { file, .. }
             | Self::FactorySession { file, .. }
             | Self::FactoryMission { file, .. }
-            | Self::OpenCode { file, .. } => file,
+            | Self::OpenCode { file, .. }
+            | Self::Antigravity { file, .. } => file,
         }
     }
 }

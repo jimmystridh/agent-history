@@ -15,6 +15,8 @@ use crate::error::Result;
 use crate::paths::{archive_root_dir, encode_path_to_dir_name};
 use crate::unified::HistoryRoots;
 
+pub mod antigravity;
+
 const MINUTE: i64 = 60_000;
 const HOUR: i64 = 60 * MINUTE;
 const DAY: i64 = 24 * HOUR;
@@ -27,7 +29,22 @@ pub fn build_fixture_home(home: &Path, now_ms: i64) -> Result<HistoryRoots> {
     codex(&roots, &code, now_ms)?;
     droid(&roots, &code, now_ms)?;
     opencode(&roots, &code, now_ms)?;
+    antigravity(home, &code, now_ms)?;
     Ok(roots)
+}
+
+fn antigravity(home: &Path, code: &Code, now_ms: i64) -> Result<()> {
+    use antigravity::Conversation;
+    let start_ms = now_ms - 2 * HOUR;
+    let parent = antigravity::conversation(
+        home,
+        Conversation::parent().in_workspace(&code.api, start_ms),
+    )?;
+    antigravity::conversation(
+        home,
+        Conversation::child(&parent).in_workspace(&code.api, start_ms),
+    )?;
+    Ok(())
 }
 
 /// Working directories the fixture Sessions ran in.
@@ -749,11 +766,15 @@ mod tests {
 
         let live = history.list_sessions(None);
         let harnesses: HashSet<Harness> = live.iter().map(|meta| meta.harness).collect();
-        assert_eq!(harnesses.len(), 4, "every harness present: {harnesses:?}");
+        assert_eq!(
+            harnesses.len(),
+            Harness::all().len(),
+            "every harness present: {harnesses:?}"
+        );
         assert!(
-            !live
-                .iter()
-                .any(|meta| meta.id.contains("c002") || meta.id == "ses_child"),
+            !live.iter().any(|meta| meta.id.contains("c002")
+                || meta.id == "ses_child"
+                || meta.id == antigravity::CHILD_ID),
             "Child Sessions are not top-level"
         );
 
@@ -796,7 +817,10 @@ mod tests {
             assert!(kinds.contains(&kind), "missing {kind:?}");
         }
         assert_eq!(parts.len(), 4, "text, thinking, tool call and notice");
-        assert_eq!(children, 3, "Claude, Codex and OpenCode sub-agents resolve");
+        assert_eq!(
+            children, 4,
+            "Claude, Codex, OpenCode and Antigravity sub-agents resolve"
+        );
         assert!(longest >= 500, "a long session exists ({longest})");
 
         let archived = history.list_archived_sessions(None);

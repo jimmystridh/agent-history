@@ -60,7 +60,7 @@ impl AgentHistory {
             Harness::Codex => meta
                 .file
                 .starts_with(self.codex_reader().home().archived_dir()),
-            Harness::Droid | Harness::Opencode => false,
+            Harness::Droid | Harness::Opencode | Harness::Antigravity => false,
         }
     }
 

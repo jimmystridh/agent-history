@@ -224,6 +224,7 @@ fn harness_from_config(harness: &str) -> Option<Harness> {
         "codex" => Some(Harness::Codex),
         "droid" => Some(Harness::Droid),
         "opencode" => Some(Harness::Opencode),
+        "antigravity" => Some(Harness::Antigravity),
         _ => None,
     }
 }
@@ -234,6 +235,7 @@ fn harness_to_config(harness: Harness) -> &'static str {
         Harness::Codex => "codex",
         Harness::Droid => "droid",
         Harness::Opencode => "opencode",
+        Harness::Antigravity => "antigravity",
     }
 }
 

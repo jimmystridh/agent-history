@@ -83,11 +83,11 @@ pub fn transfer_session_with_roots(
         )));
     }
 
-    if target_harness == Harness::Opencode {
-        return Err(HistoryError::InvalidTransfer(
-            "transferring into OpenCode is not supported because OpenCode history is SQLite-backed"
-                .to_string(),
-        ));
+    if matches!(target_harness, Harness::Opencode | Harness::Antigravity) {
+        return Err(HistoryError::InvalidTransfer(format!(
+            "transferring into {} is not supported because its history is SQLite-backed",
+            target_harness.label()
+        )));
     }
 
     let messages = entries_from_transcript(transcript);
@@ -120,7 +120,9 @@ pub fn transfer_session_with_roots(
         Harness::Droid => {
             write_droid_jsonl(&mut file, &new_id, cwd, created_ms, &summary, messages)?
         }
-        Harness::Opencode => unreachable!("OpenCode target rejected above"),
+        Harness::Opencode | Harness::Antigravity => {
+            unreachable!("SQLite-backed targets are rejected above")
+        }
     }
 
     Ok(TransferResult {
@@ -160,9 +162,10 @@ fn target_path(
             .droid_sessions_dir
             .join(encode_path_to_dir_name(cwd))
             .join(format!("{new_id}.jsonl"))),
-        Harness::Opencode => Err(HistoryError::InvalidTransfer(
-            "transferring into OpenCode is not supported".to_string(),
-        )),
+        Harness::Opencode | Harness::Antigravity => Err(HistoryError::InvalidTransfer(format!(
+            "transferring into {} is not supported",
+            target_harness.label()
+        ))),
     }
 }
 
