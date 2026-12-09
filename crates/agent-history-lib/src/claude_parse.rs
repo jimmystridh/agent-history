@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::formatting::normalize_role;
+use crate::injected::{self, UserRecord};
 use crate::reader::line_timestamp;
 use crate::transcript::{
     ChildRef, Part, Role, TokenUsage, ToolCall, Transcript, TranscriptBuilder, TurnMeta,
@@ -272,6 +273,33 @@ impl ClaudeParser {
     }
 
     fn push_text(&mut self, turn_key: &str, role: Role, meta: TurnMeta, key: &str, text: &str) {
+        if role == Role::User {
+            match injected::classify(text) {
+                UserRecord::Prompt(text) => self.builder.push(
+                    turn_key,
+                    role,
+                    meta,
+                    Part::Text {
+                        key: key.into(),
+                        text,
+                    },
+                ),
+                UserRecord::Notice(text) => self.builder.push(
+                    turn_key,
+                    Role::Assistant,
+                    TurnMeta {
+                        model: None,
+                        ..meta
+                    },
+                    Part::Notice {
+                        key: key.into(),
+                        text,
+                    },
+                ),
+                UserRecord::Hidden => {}
+            }
+            return;
+        }
         if text.trim().is_empty() {
             return;
         }
@@ -361,6 +389,29 @@ mod tests {
             parser.feed(line);
         }
         parser.finish().1
+    }
+
+    #[test]
+    fn harness_records_read_as_what_the_person_did() {
+        let transcript = parse(&[
+            r#"{"type":"user","uuid":"a","message":{"role":"user","content":"<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args></command-args>"}}"#,
+            r#"{"type":"user","uuid":"b","message":{"role":"user","content":"<local-command-stdout>Set model to Opus</local-command-stdout>"}}"#,
+            r#"{"type":"user","uuid":"c","message":{"role":"user","content":"Port the parser"}}"#,
+        ]);
+
+        assert_eq!(
+            transcript.first_user_text(),
+            Some("Port the parser"),
+            "a bare command is not the title"
+        );
+        let parts: Vec<&Part> = transcript.turns.iter().flat_map(|t| &t.parts).collect();
+        assert!(matches!(parts[0], Part::Text { text, .. } if text == "/model"));
+        assert!(matches!(parts[1], Part::Notice { text, .. } if text == "Set model to Opus"));
+        assert_eq!(
+            transcript.turns[1].role,
+            Role::Assistant,
+            "command output is not the person speaking"
+        );
     }
 
     #[test]

@@ -29,6 +29,10 @@ pub struct Turn {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Tool calls are most of an agent Transcript's Parts; boxing them would add an allocation to most Parts"
+)]
 pub enum Part {
     Text { key: String, text: String },
     Thinking { key: String, text: String },
@@ -225,9 +229,20 @@ impl Transcript {
             })
     }
 
-    /// Text of the first user Turn, for previews and titles.
+    /// Text of the first user Turn, for previews and titles. A bare slash
+    /// command such as `/model` gives way to the first real prompt after it.
     pub fn first_user_text(&self) -> Option<&str> {
-        self.first_text_of(Role::User)
+        let mut prompts = self
+            .turns
+            .iter()
+            .filter(|turn| turn.role == Role::User)
+            .flat_map(|turn| turn.parts.iter())
+            .filter_map(non_empty_text);
+        let first = prompts.next()?;
+        if !is_bare_command(first) {
+            return Some(first);
+        }
+        prompts.find(|text| !is_bare_command(text)).or(Some(first))
     }
 
     pub fn last_assistant_text(&self) -> Option<&str> {
@@ -236,14 +251,6 @@ impl Transcript {
             .rev()
             .filter(|turn| turn.role == Role::Assistant)
             .flat_map(|turn| turn.parts.iter().rev())
-            .find_map(non_empty_text)
-    }
-
-    fn first_text_of(&self, role: Role) -> Option<&str> {
-        self.turns
-            .iter()
-            .filter(|turn| turn.role == role)
-            .flat_map(|turn| turn.parts.iter())
             .find_map(non_empty_text)
     }
 
@@ -289,6 +296,11 @@ fn non_empty_text(part: &Part) -> Option<&str> {
 }
 
 /// Accumulates Parts into Turns, merging consecutive Parts of the same role.
+fn is_bare_command(text: &str) -> bool {
+    let text = text.trim();
+    text.starts_with('/') && !text.contains(char::is_whitespace)
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct TranscriptBuilder {
     transcript: Transcript,

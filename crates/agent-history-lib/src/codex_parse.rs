@@ -8,6 +8,7 @@
 use serde_json::{json, Value};
 
 use crate::formatting::parse_rfc3339_ms;
+use crate::injected::{self, UserRecord};
 use crate::transcript::{
     edits_from_apply_patch, unwrap_shell, ChildRef, EditChange, FileEdit, Part, Role, TokenUsage,
     ToolCall, ToolKind, Transcript, TranscriptBuilder, TurnMeta,
@@ -155,18 +156,8 @@ impl CodexParser {
         match item.get("type").and_then(Value::as_str).unwrap_or("") {
             "UserMessage" => {
                 let body = content_text(item.get("content"));
-                if !body.trim().is_empty() {
-                    let meta = self.meta(Role::User, timestamp_ms);
-                    self.items.push(
-                        &turn_key,
-                        Role::User,
-                        meta,
-                        Part::Text {
-                            key: id,
-                            text: body,
-                        },
-                    );
-                }
+                let meta = self.meta(Role::User, timestamp_ms);
+                push_user_record(&mut self.items, &turn_key, &id, meta, assistant, &body);
             }
             "AgentMessage" => {
                 let body = content_text(item.get("content"));
@@ -321,10 +312,14 @@ impl CodexParser {
                     _ => return,
                 };
                 let body = content_text(p.get("content"));
-                if body.trim().is_empty() || is_injected_context(&body) {
+                let meta = self.meta(role, timestamp_ms);
+                if role == Role::User {
+                    push_user_record(&mut self.legacy, &key, &key, meta, assistant, &body);
                     return;
                 }
-                let meta = self.meta(role, timestamp_ms);
+                if body.trim().is_empty() {
+                    return;
+                }
                 self.legacy.push(
                     &key,
                     role,
@@ -406,15 +401,35 @@ impl CodexParser {
     }
 }
 
-fn is_injected_context(text: &str) -> bool {
-    let trimmed = text.trim_start();
-    [
-        "<environment_context>",
-        "<user_instructions>",
-        "# AGENTS.md instructions",
-    ]
-    .iter()
-    .any(|prefix| trimmed.starts_with(prefix))
+fn push_user_record(
+    builder: &mut TranscriptBuilder,
+    turn_key: &str,
+    key: &str,
+    meta: TurnMeta,
+    notice_meta: TurnMeta,
+    body: &str,
+) {
+    match injected::classify(body) {
+        UserRecord::Prompt(text) => builder.push(
+            turn_key,
+            Role::User,
+            meta,
+            Part::Text {
+                key: key.into(),
+                text,
+            },
+        ),
+        UserRecord::Notice(text) => builder.push(
+            turn_key,
+            Role::Assistant,
+            notice_meta,
+            Part::Notice {
+                key: key.into(),
+                text,
+            },
+        ),
+        UserRecord::Hidden => {}
+    }
 }
 
 fn content_text(content: Option<&Value>) -> String {

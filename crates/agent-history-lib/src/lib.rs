@@ -19,6 +19,7 @@
 mod claude_parse;
 mod codex_parse;
 mod formatting;
+mod injected;
 
 pub mod codex;
 pub mod codex_store;
