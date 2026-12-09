@@ -1,0 +1,61 @@
+# agent-history
+
+A unified viewer over the local session history of several coding-agent tools, so a user can find, read, and act on past agent work regardless of which tool produced it.
+
+## Language
+
+### Sources
+
+**Harness**:
+A coding-agent tool whose local history agent-history reads: Claude Code, Codex, Droid, or OpenCode.
+_Avoid_: Provider, agent, backend, source
+
+**Session**:
+One continuous interaction between a user and a Harness, stored by that Harness as a single file, mission, or database record.
+_Avoid_: Conversation, thread, chat
+
+**Child Session**:
+A Session started by a Tool call in another Session (its parent) to run a sub-agent. It is never shown, searched, or mutated on its own: it is reached through its parent, and moves with it.
+_Avoid_: Subagent session, sidechain, spawned thread
+
+**Top-level Session**:
+A Session that is not a Child Session.
+_Avoid_: Root session, main session
+
+**Live Session**:
+A Session its Harness has written to recently enough that it is probably still running.
+_Avoid_: Active session, running session, open session
+
+**Working directory**:
+The directory a Session was run in, as recorded by its Harness.
+_Avoid_: Path, cwd
+
+**Project**:
+The git repository a Session's Working directory belongs to (worktrees count as their main repository), or the Working directory itself when it is not in a repository.
+_Avoid_: Group, workspace, folder, repo
+
+### Transcript
+
+**Transcript**:
+The ordered sequence of Turns that make up a Session.
+_Avoid_: Messages, log, history
+
+**Turn**:
+One contiguous contribution by a single role (user or assistant) within a Transcript, made up of Parts.
+_Avoid_: Message, entry
+
+**Part**:
+One typed piece of a Turn: text, thinking, or a Tool call.
+_Avoid_: Block, chunk, content item
+
+**Tool call**:
+A Part recording one action the assistant asked a tool to perform, together with that action's result and outcome.
+_Avoid_: Tool use, function call, tool message
+
+**Tool kind**:
+The Harness-independent category of a Tool call: read, search, command, edit, sub-agent, or other.
+_Avoid_: Tool type, tool name (the name is the Harness's own label, e.g. `Bash` or `shell`)
+
+**Step group**:
+A run of consecutive Tool calls, none of them edits, between two text Parts of a Transcript, presented as one summary of how many of each Tool kind it contains.
+_Avoid_: Activity, tool batch, steps
