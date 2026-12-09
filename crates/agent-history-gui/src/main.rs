@@ -127,7 +127,18 @@ fn spec(init: fn() -> App) -> AppSpec<App> {
     }
 }
 
+/// A bundled app gets its icon from `Agent History.app`; `cargo run` would
+/// otherwise show the generic executable icon in the Dock.
+fn show_icon_when_unbundled() {
+    let bundled = std::env::current_exe()
+        .is_ok_and(|exe| exe.to_string_lossy().contains(".app/Contents/MacOS/"));
+    if !bundled {
+        let _ = rune::set_app_icon(include_bytes!("../assets/AppIcon.icns").as_slice());
+    }
+}
+
 fn main() {
+    show_icon_when_unbundled();
     let chrome = Chrome {
         full_size_content: true,
         traffic_lights: Some((16.0, 25.0)),
