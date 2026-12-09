@@ -6,11 +6,13 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
+use crate::codex_parse::parse_codex_file;
 use crate::error::{HistoryError, Result};
 use crate::formatting::{parse_rfc3339_ms, single_line};
 use crate::harness::Harness;
-use crate::reader::{line_timestamp, ConversationMeta, Message};
+use crate::reader::{line_timestamp, ConversationMeta};
 use crate::session::SessionKind;
+use crate::transcript::Transcript;
 
 /// Reader for Codex CLI session rollouts stored under `~/.codex/sessions`.
 pub struct CodexReader {
@@ -161,205 +163,30 @@ impl CodexReader {
         Ok(list)
     }
 
-    /// Parse a single Codex rollout file into messages.
-    pub fn parse_file(path: &Path) -> Result<(ConversationMeta, Vec<Message>)> {
-        let f = File::open(path)?;
-        let mut msgs = Vec::new();
-        let mut id = String::new();
-        let mut cwd: Option<String> = None;
-        let mut created_at: Option<i64> = None;
-        let mut current_model: Option<String> = None;
-
-        for line in BufReader::new(f).lines() {
-            let line = line?;
-            let v: Value = match serde_json::from_str(&line) {
-                Ok(v) => v,
-                Err(_) => continue,
-            };
-            let t = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
-            let payload = v.get("payload");
-
-            if t == "session_meta" {
-                if let Some(p) = payload {
-                    if id.is_empty() {
-                        id = p
-                            .get("id")
-                            .and_then(|x| x.as_str())
-                            .unwrap_or("")
-                            .to_string();
-                    }
-                    if cwd.is_none() {
-                        cwd = p.get("cwd").and_then(|x| x.as_str()).map(|s| s.to_string());
-                    }
-                    if created_at.is_none() {
-                        created_at = p
-                            .get("timestamp")
-                            .and_then(|x| x.as_str())
-                            .and_then(parse_rfc3339_ms);
-                    }
-                }
-            }
-            if t == "turn_context" {
-                if let Some(m) = payload
-                    .and_then(|p| p.get("model"))
-                    .and_then(|x| x.as_str())
-                {
-                    if !m.is_empty() {
-                        current_model = Some(m.to_string());
-                    }
-                }
-            }
-            if created_at.is_none() {
-                created_at = line_timestamp(&v);
-            }
-
-            if t != "response_item" && t != "event_msg" {
-                continue;
-            }
-            let pt = payload
-                .and_then(|p| p.get("type"))
-                .and_then(|x| x.as_str())
-                .unwrap_or("");
-
-            match (t, pt) {
-                ("response_item", "message") => {
-                    if let Some(p) = payload {
-                        let role = p
-                            .get("role")
-                            .and_then(|x| x.as_str())
-                            .unwrap_or("assistant");
-                        if let Some(arr) = p.get("content").and_then(|x| x.as_array()) {
-                            let parts: Vec<String> = arr
-                                .iter()
-                                .filter_map(|c| {
-                                    c.get("text")
-                                        .and_then(|x| x.as_str())
-                                        .map(|s| s.to_string())
-                                })
-                                .collect();
-                            let text = parts.join("\n");
-                            if !text.trim().is_empty() {
-                                let model = if role == "assistant" {
-                                    current_model.clone()
-                                } else {
-                                    None
-                                };
-                                msgs.push(Message {
-                                    role: role.into(),
-                                    content: text,
-                                    model,
-                                });
-                            }
-                        }
-                    }
-                }
-                ("response_item", "reasoning") => {
-                    if let Some(p) = payload {
-                        let summary = p
-                            .get("summary")
-                            .and_then(|x| x.as_array())
-                            .map(|arr| {
-                                arr.iter()
-                                    .filter_map(|s| {
-                                        s.get("text").and_then(|x| x.as_str()).map(String::from)
-                                    })
-                                    .collect::<Vec<_>>()
-                                    .join("\n")
-                            })
-                            .unwrap_or_default();
-                        if !summary.trim().is_empty() {
-                            msgs.push(Message {
-                                role: "assistant".into(),
-                                content: format!("💭 {}", summary),
-                                model: current_model.clone(),
-                            });
-                        }
-                    }
-                }
-                ("response_item", "function_call") => {
-                    if let Some(p) = payload {
-                        let name = p.get("name").and_then(|x| x.as_str()).unwrap_or("tool");
-                        let args = p.get("arguments").and_then(|x| x.as_str()).unwrap_or("");
-                        let mut pretty = format!("▶ Tool: {}\n", name);
-                        if let Ok(parsed) = serde_json::from_str::<Value>(args) {
-                            if let Some(cmd) = parsed.get("command").and_then(|x| x.as_array()) {
-                                let cmd_str: Vec<String> = cmd
-                                    .iter()
-                                    .filter_map(|c| c.as_str().map(String::from))
-                                    .collect();
-                                if !cmd_str.is_empty() {
-                                    pretty.push_str(&format!(
-                                        "Command:\n```bash\n{}\n```\n",
-                                        cmd_str.join(" ")
-                                    ));
-                                }
-                            }
-                            if let Some(workdir) = parsed.get("workdir").and_then(|x| x.as_str()) {
-                                pretty.push_str(&format!("Workdir: {}\n", workdir));
-                            }
-                        }
-                        msgs.push(Message {
-                            role: "assistant".into(),
-                            content: pretty,
-                            model: current_model.clone(),
-                        });
-                    }
-                }
-                ("response_item", "function_call_output") => {
-                    if let Some(p) = payload {
-                        let output = p.get("output").and_then(|x| x.as_str()).unwrap_or("");
-                        let text = if let Ok(parsed) = serde_json::from_str::<Value>(output) {
-                            parsed
-                                .get("output")
-                                .and_then(|x| x.as_str())
-                                .map(String::from)
-                                .unwrap_or_else(|| output.to_string())
-                        } else {
-                            output.to_string()
-                        };
-                        if !text.trim().is_empty() {
-                            msgs.push(Message {
-                                role: "tool".into(),
-                                content: format!("◀ Tool Result\n\n````\n{}\n````\n", text),
-                                model: None,
-                            });
-                        }
-                    }
-                }
-                ("event_msg", "user_message") => {
-                    // Already captured via response_item message; skip to avoid duplicates.
-                }
-                ("event_msg", "agent_message") => {
-                    // Already captured via response_item message (which also carries the
-                    // model); skip to avoid duplicate assistant entries labelled "Agent".
-                }
-                _ => {}
-            }
-        }
-
-        if id.is_empty() {
-            id = path
-                .file_stem()
+    /// Parse a single Codex rollout file into its Transcript.
+    pub fn parse_file(path: &Path) -> Result<(ConversationMeta, Transcript)> {
+        let (header, transcript) = parse_codex_file(path)?;
+        let id = header.id.unwrap_or_else(|| {
+            path.file_stem()
                 .and_then(|s| s.to_str())
                 .unwrap_or("")
-                .to_string();
-        }
-        let summary = msgs
-            .iter()
-            .find(|m| m.role == "user" && !m.content.trim().is_empty())
-            .map(|m| single_line(&m.content, 240));
+                .to_string()
+        });
+        let summary = transcript
+            .first_user_text()
+            .map(|text| single_line(text, 240));
         let meta = ConversationMeta {
             id,
             harness: Harness::Codex,
-            path: cwd,
-            created_at,
+            path: header.cwd,
+            created_at: header.created_at,
             file: path.to_path_buf(),
             summary,
             custom_title: None,
             updated_at: None,
             kind: SessionKind::File,
         };
-        Ok((meta, msgs))
+        Ok((meta, transcript))
     }
 
     /// Find a session file by id, scanning the sessions tree.
@@ -383,7 +210,7 @@ impl CodexReader {
         None
     }
 
-    pub fn get_messages_by_id(&self, id: &str) -> Result<(ConversationMeta, Vec<Message>)> {
+    pub fn get_transcript_by_id(&self, id: &str) -> Result<(ConversationMeta, Transcript)> {
         let file = self
             .find_file_by_id(id)
             .ok_or_else(|| HistoryError::SessionNotFound(PathBuf::from(id)))?;
@@ -426,17 +253,13 @@ mod tests {
             r#"{"timestamp":"2025-11-03T16:03:01.000Z","type":"response_item","payload":{"type":"function_call_output","call_id":"c1","output":"{\"output\":\"file.txt\"}"}}"#,
         ]);
 
-        let (meta, msgs) = CodexReader::parse_file(file.path()).expect("parse");
+        let (meta, transcript) = CodexReader::parse_file(file.path()).expect("parse");
         assert_eq!(meta.id, "abc-123");
         assert_eq!(meta.harness, Harness::Codex);
         assert_eq!(meta.path.as_deref(), Some("/tmp/proj"));
-        let user: Vec<_> = msgs.iter().filter(|m| m.role == "user").collect();
-        assert_eq!(user.len(), 1);
-        assert!(user[0].content.contains("hello world"));
-        let assistant: Vec<_> = msgs.iter().filter(|m| m.role == "assistant").collect();
-        assert_eq!(assistant.len(), 2); // message + function_call
-        let tools: Vec<_> = msgs.iter().filter(|m| m.role == "tool").collect();
-        assert_eq!(tools.len(), 1);
-        assert!(tools[0].content.contains("file.txt"));
+        assert_eq!(meta.summary.as_deref(), Some("hello world"));
+        assert_eq!(transcript.turns.len(), 2, "user turn and assistant turn");
+        let call = transcript.tool_calls().next().expect("shell call");
+        assert_eq!(call.output.as_deref(), Some("file.txt"));
     }
 }

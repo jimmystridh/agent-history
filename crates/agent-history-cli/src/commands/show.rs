@@ -2,7 +2,7 @@ use agent_history_lib::{AgentHistory, Harness};
 use anyhow::Result;
 use clap::Args;
 
-use crate::models::{ConversationOutput, MessageItem};
+use crate::models::ConversationOutput;
 
 #[derive(Debug, Args)]
 pub struct ShowArgs {
@@ -32,20 +32,14 @@ pub fn execute(
         })
         .ok_or_else(|| anyhow::anyhow!("Session not found: {}", args.id))?;
 
-    let (_, messages) = history.get_meta_and_messages(&meta.locator())?;
+    let transcript = history.get_transcript_for(&meta.locator())?;
 
     Ok(ConversationOutput {
         id: meta.id,
         harness: meta.harness,
         path: meta.path,
         summary: meta.summary,
-        messages: messages
-            .into_iter()
-            .map(|m| MessageItem {
-                role: m.role,
-                content: m.content,
-                model: m.model,
-            })
-            .collect(),
+        usage: transcript.usage,
+        turns: transcript.turns,
     })
 }

@@ -19,7 +19,7 @@ fn load_claude_meta(
     let meta = history
         .find_claude_by_id(id, include_archived)
         .ok_or_else(|| anyhow::anyhow!("Claude Code session not found: {}", id))?;
-    Ok(history.get_meta_and_messages(&meta.locator())?.0)
+    Ok(history.get_meta_and_transcript(&meta.locator())?.0)
 }
 
 fn archived_claude_meta(history: &AgentHistory, id: &str) -> Result<ConversationMeta> {

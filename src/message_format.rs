@@ -1,4 +1,4 @@
-use agent_history_lib::Message;
+use agent_history_lib::{EditChange, Part, Role, ToolCall, ToolStatus, Transcript};
 use once_cell::sync::Lazy;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -22,42 +22,111 @@ static SYNTAX_THEME: Lazy<Theme> = Lazy::new(|| {
 
 const CODE_INDENT: &str = "     ";
 
+/// One rendered block of the TUI conversation view.
+struct Block {
+    kind: BlockKind,
+    content: String,
+    model: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BlockKind {
+    User,
+    Assistant,
+    ToolOutput,
+}
+
+fn blocks(transcript: &Transcript) -> Vec<Block> {
+    let mut out = Vec::new();
+    for turn in &transcript.turns {
+        let kind = match turn.role {
+            Role::User => BlockKind::User,
+            Role::Assistant => BlockKind::Assistant,
+        };
+        for part in &turn.parts {
+            let block = |kind, content: String| Block {
+                kind,
+                content,
+                model: turn.model.clone(),
+            };
+            match part {
+                Part::Text { text, .. } => out.push(block(kind, text.clone())),
+                Part::Thinking { text, .. } => out.push(block(kind, format!("💭 {text}"))),
+                Part::Notice { text, .. } => out.push(block(kind, format!("· {text}"))),
+                Part::ToolCall(call) => {
+                    out.push(block(BlockKind::Assistant, tool_call_text(call)));
+                    if let Some(output) = &call.output {
+                        out.push(block(
+                            BlockKind::ToolOutput,
+                            format!("````\n{output}\n````"),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn tool_call_text(call: &ToolCall) -> String {
+    let status = match call.status {
+        ToolStatus::Failed => " ✗",
+        ToolStatus::Running => " …",
+        ToolStatus::Succeeded => "",
+    };
+    let mut text = format!("▶ {}: {}{}\n", call.name, call.target, status);
+    for edit in &call.edits {
+        text.push_str(&format!("\n{}\n```diff\n", edit.path));
+        match &edit.change {
+            EditChange::Replace { old, new } => {
+                for change in similar::TextDiff::from_lines(old, new).iter_all_changes() {
+                    let sign = match change.tag() {
+                        similar::ChangeTag::Delete => '-',
+                        similar::ChangeTag::Insert => '+',
+                        similar::ChangeTag::Equal => ' ',
+                    };
+                    text.push(sign);
+                    text.push_str(change.value());
+                    if !change.value().ends_with('\n') {
+                        text.push('\n');
+                    }
+                }
+            }
+            EditChange::Write { content } => {
+                for line in content.lines() {
+                    text.push('+');
+                    text.push_str(line);
+                    text.push('\n');
+                }
+            }
+            EditChange::Diff { unified } => text.push_str(unified),
+            EditChange::Delete => text.push_str("(deleted)\n"),
+        }
+        text.push_str("```\n");
+    }
+    text
+}
+
 pub(crate) fn render_message_lines(
-    msgs: &[Message],
+    transcript: &Transcript,
     show_tools: bool,
     expand_tools: bool,
 ) -> (Vec<Line<'static>>, Vec<String>) {
     let mut lines = Vec::new();
     let mut text = Vec::new();
-    for message in msgs {
-        let (mut message_lines, mut message_text) =
-            lines_for_message(message, show_tools, expand_tools);
-        lines.append(&mut message_lines);
-        text.append(&mut message_text);
+    for block in blocks(transcript) {
+        let (mut block_lines, mut block_text) = lines_for_block(&block, show_tools, expand_tools);
+        lines.append(&mut block_lines);
+        text.append(&mut block_text);
     }
     (lines, text)
 }
 
-pub(crate) fn first_nonempty_text(msgs: &[Message]) -> Option<String> {
-    if let Some(message) = msgs
-        .iter()
-        .rev()
-        .find(|message| message.role == "assistant" && !message.content.trim().is_empty())
-    {
-        return Some(single_line_preview(message.content.trim(), 240));
-    }
-
-    if let Some(message) = msgs
-        .iter()
-        .find(|message| message.role == "user" && !message.content.trim().is_empty())
-    {
-        return Some(single_line_preview(message.content.trim(), 240));
-    }
-
-    msgs.iter()
-        .map(|message| message.content.trim())
-        .find(|text| !text.is_empty())
-        .map(|text| single_line_preview(text, 240))
+pub(crate) fn first_nonempty_text(transcript: &Transcript) -> Option<String> {
+    transcript
+        .last_assistant_text()
+        .or_else(|| transcript.first_user_text())
+        .map(|text| single_line_preview(text.trim(), 240))
 }
 
 pub(crate) fn single_line_preview(s: &str, max_chars: usize) -> String {
@@ -87,8 +156,8 @@ pub(crate) fn single_line_preview(s: &str, max_chars: usize) -> String {
     out.trim().to_string()
 }
 
-fn lines_for_message(
-    msg: &Message,
+fn lines_for_block(
+    msg: &Block,
     show_tools: bool,
     expand_tools: bool,
 ) -> (Vec<Line<'static>>, Vec<String>) {
@@ -99,13 +168,13 @@ fn lines_for_message(
         return (out, texts);
     }
 
-    let is_tool = msg.role.contains("tool");
+    let is_tool = msg.kind == BlockKind::ToolOutput;
 
     if is_tool && !show_tools {
         return (out, texts);
     }
 
-    let (prefix, title, header_text) = if msg.role == "user" {
+    let (prefix, title, header_text) = if msg.kind == BlockKind::User {
         (
             Span::styled("▸ ", Style::default().fg(theme::SUCCESS)),
             Span::styled(
@@ -483,77 +552,76 @@ fn style_to_tui(style: SyntectStyle) -> Style {
 }
 
 fn tool_preview_summary(content: &str) -> String {
-    let filtered: Vec<&str> = content
+    content
         .lines()
         .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect();
-
-    let is_noise = |line: &str| {
-        line == "```"
-            || line == "````"
-            || line.starts_with("◀ Tool Result")
-            || line.starts_with("<system-reminder>")
-            || line.starts_with("</system-reminder>")
-    };
-
-    for (idx, line) in filtered.iter().enumerate() {
-        if is_noise(line) {
-            continue;
-        }
-        if line.starts_with("Stdout:") || line.starts_with("Stderr:") {
-            let detail = filtered.iter().skip(idx + 1).find(|next| !is_noise(next));
-            if let Some(next) = detail {
-                let combined = format!("{} {}", line, next);
-                return single_line_preview(&combined, 120);
-            }
-            return single_line_preview(line, 120);
-        }
-        return single_line_preview(line, 120);
-    }
-
-    String::from("tool output available")
+        .find(|line| {
+            !line.is_empty()
+                && !line.starts_with("```")
+                && !line.starts_with("<system-reminder>")
+                && !line.starts_with("</system-reminder>")
+        })
+        .map(|line| single_line_preview(line, 120))
+        .unwrap_or_else(|| String::from("tool output available"))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{first_nonempty_text, tool_preview_summary};
-    use agent_history_lib::Message;
+    use super::{first_nonempty_text, render_message_lines, tool_preview_summary};
+    use agent_history_lib::{Part, Role, ToolCall, Transcript, Turn};
+
+    fn turn(role: Role, parts: Vec<Part>) -> Turn {
+        Turn {
+            key: "k".into(),
+            role,
+            model: None,
+            timestamp_ms: None,
+            parts,
+        }
+    }
+
+    fn text(text: &str) -> Part {
+        Part::Text {
+            key: text.into(),
+            text: text.into(),
+        }
+    }
 
     #[test]
     fn preview_prefers_last_assistant_when_available() {
-        let messages = vec![
-            Message {
-                role: "user".into(),
-                content: "Warmup".into(),
-                model: None,
-            },
-            Message {
-                role: "assistant".into(),
-                content: "Final assistant summary".into(),
-                model: None,
-            },
-        ];
+        let transcript = Transcript {
+            turns: vec![
+                turn(Role::User, vec![text("Warmup")]),
+                turn(Role::Assistant, vec![text("Final assistant summary")]),
+            ],
+            usage: None,
+        };
 
-        let preview = first_nonempty_text(&messages).expect("preview");
+        let preview = first_nonempty_text(&transcript).expect("preview");
 
         assert_eq!(preview, "Final assistant summary");
     }
 
     #[test]
-    fn tool_preview_skips_header_and_uses_stdout_line() {
-        let content = "◀ Tool Result\n\nStdout:\n\n```\nfirst line\nsecond line\n```\n";
+    fn tool_preview_skips_fences_and_uses_first_line() {
+        let content = "````\n\nfirst line\nsecond line\n````";
 
-        assert_eq!(tool_preview_summary(content), "Stdout: first line");
+        assert_eq!(tool_preview_summary(content), "first line");
     }
 
     #[test]
-    fn tool_preview_uses_first_meaningful_line() {
-        let content = "◀ Tool Result\nOperation completed successfully\nMore details";
+    fn tool_output_is_hidden_unless_tools_are_shown() {
+        let mut call = ToolCall::new("t", "Bash", serde_json::json!({"command": "ls"}));
+        call.finish(Some("out".into()), false);
+        let transcript = Transcript {
+            turns: vec![turn(Role::Assistant, vec![Part::ToolCall(call)])],
+            usage: None,
+        };
 
-        assert_eq!(
-            tool_preview_summary(content),
-            "Operation completed successfully"
-        );
+        let (_, hidden) = render_message_lines(&transcript, false, false);
+        let (_, shown) = render_message_lines(&transcript, true, true);
+
+        assert!(!hidden.iter().any(|line| line.contains("out")));
+        assert!(shown.iter().any(|line| line.trim() == "out"));
     }
 }

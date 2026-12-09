@@ -16,7 +16,8 @@
 //! }
 //! ```
 
-mod claude_tools;
+mod claude_parse;
+mod codex_parse;
 mod formatting;
 
 pub mod codex;
@@ -28,6 +29,7 @@ pub mod opencode;
 pub mod paths;
 pub mod reader;
 pub mod session;
+pub mod transcript;
 pub mod transfer;
 pub mod unified;
 pub mod writer;
@@ -41,10 +43,12 @@ pub use index::{
 };
 pub use opencode::OpenCodeReader;
 pub use paths::{archive_root_dir, compute_relative_path, encode_path_to_dir_name};
-pub use reader::{
-    short_path, sort_conversations_by_earliest, ChatReader, ConversationMeta, Message,
-};
+pub use reader::{short_path, sort_conversations_by_earliest, ChatReader, ConversationMeta};
 pub use session::{SessionKind, SessionLocator, SessionScope};
+pub use transcript::{
+    ChildRef, EditChange, FileEdit, Part, Role, TokenUsage, ToolCall, ToolKind, ToolStatus,
+    Transcript, Turn,
+};
 pub use transfer::{transfer_session, transfer_session_with_roots, TransferResult, TransferRoots};
 pub use unified::AgentHistory;
 pub use writer::{

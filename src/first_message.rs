@@ -1,4 +1,4 @@
-use agent_history_lib::{Message, SessionLocator};
+use agent_history_lib::{SessionLocator, Transcript};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
@@ -12,7 +12,7 @@ pub(crate) struct FirstMsgRequest {
 pub(crate) struct FirstMsgResult {
     pub(crate) id: String,
     pub(crate) first_msg: Option<String>,
-    pub(crate) messages: Vec<Message>,
+    pub(crate) messages: Transcript,
 }
 
 pub(crate) fn spawn_first_msg_loader(
@@ -24,7 +24,7 @@ pub(crate) fn spawn_first_msg_loader(
         while let Ok(req) = req_rx.recv() {
             let result = {
                 let id = req.locator.id().to_string();
-                match source.get_messages_for(&req.locator) {
+                match source.get_transcript_for(&req.locator) {
                     Ok(messages) => {
                         let first_msg = first_nonempty_text(&messages);
                         FirstMsgResult {
@@ -36,7 +36,7 @@ pub(crate) fn spawn_first_msg_loader(
                     Err(_) => FirstMsgResult {
                         id,
                         first_msg: None,
-                        messages: Vec::new(),
+                        messages: Transcript::default(),
                     },
                 }
             };

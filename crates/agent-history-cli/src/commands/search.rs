@@ -54,13 +54,15 @@ fn search_conversation(
     }
 
     if match_context.is_none() {
-        if let Ok(msgs) = history.get_messages_for(&conv.locator()) {
-            for msg in &msgs {
-                if msg.content.to_lowercase().contains(query_lower) {
-                    match_context = Some(truncate_around_match(&msg.content, query_lower, 80));
-                    break;
-                }
-            }
+        if let Ok(transcript) = history.get_transcript_for(&conv.locator()) {
+            let outputs = transcript
+                .tool_calls()
+                .filter_map(|call| call.output.as_deref());
+            match_context = transcript
+                .searchable_text()
+                .chain(outputs)
+                .find(|text| text.to_lowercase().contains(query_lower))
+                .map(|text| truncate_around_match(text, query_lower, 80));
         }
     }
 

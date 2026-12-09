@@ -13,7 +13,7 @@ pub struct ArchiveArgs {
 pub fn execute(history: &AgentHistory, args: &ArchiveArgs) -> Result<ActionOutput> {
     let (meta, _) = history
         .claude_reader()
-        .get_messages_by_id(&args.id)
+        .get_transcript_by_id(&args.id)
         .map_err(|_| anyhow::anyhow!("Claude Code session not found: {}", args.id))?;
 
     let result = archive_session(&meta.file, history.claude_projects_dir())?;

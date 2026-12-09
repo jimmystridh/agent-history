@@ -1,5 +1,4 @@
 use once_cell::sync::Lazy;
-use serde::Deserialize;
 use serde_json::Value;
 use std::cmp::Ordering;
 use std::fs::File;
@@ -7,11 +6,11 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
-use crate::claude_tools::{tool_use_message, tool_use_result_message};
+use crate::claude_parse::parse_claude_file;
 use crate::error::{HistoryError, Result};
-use crate::formatting::normalize_role;
 use crate::harness::Harness;
 use crate::session::{SessionKind, SessionLocator};
+use crate::transcript::Transcript;
 
 static HOME_DIR: Lazy<Option<PathBuf>> = Lazy::new(dirs::home_dir);
 
@@ -41,29 +40,6 @@ impl ConversationMeta {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
-pub struct Message {
-    pub role: String,
-    pub content: String,
-    #[serde(default)]
-    pub model: Option<String>,
-}
-
-impl Message {
-    pub fn new(role: impl Into<String>, content: impl Into<String>) -> Self {
-        Self {
-            role: role.into(),
-            content: content.into(),
-            model: None,
-        }
-    }
-
-    pub fn with_model(mut self, model: impl Into<String>) -> Self {
-        self.model = Some(model.into());
-        self
-    }
-}
-
 fn parse_epoch(v: &Value) -> Option<i64> {
     match v {
         Value::Number(n) => n
@@ -85,99 +61,6 @@ fn parse_epoch(v: &Value) -> Option<i64> {
             }),
         _ => None,
     }
-}
-
-fn extract_text(val: &Value) -> Option<String> {
-    if val.is_null() {
-        return None;
-    }
-    if let Some(s) = val.as_str() {
-        return Some(s.to_string());
-    }
-
-    if let Some(obj) = val.as_object() {
-        if let Some(s) = obj.get("text").and_then(|v| v.as_str()) {
-            return Some(s.to_string());
-        }
-        if let Some(s) = obj.get("content").and_then(|v| v.as_str()) {
-            return Some(s.to_string());
-        }
-        if let Some(arr) = obj.get("content").and_then(|v| v.as_array()) {
-            let parts: Vec<String> = arr
-                .iter()
-                .filter_map(|p| {
-                    if let Some(s) = p.as_str() {
-                        return Some(s.to_string());
-                    }
-                    if let Some(o) = p.as_object() {
-                        if let Some(t) = o.get("type").and_then(|v| v.as_str()) {
-                            if t == "tool_use" || t == "tool_result" {
-                                return None;
-                            }
-                        }
-                        if let Some(s) = o.get("text").and_then(|v| v.as_str()) {
-                            return Some(s.to_string());
-                        }
-                        if let Some(s) = o.get("content").and_then(|v| v.as_str()) {
-                            return Some(s.to_string());
-                        }
-                    }
-                    None
-                })
-                .collect();
-            if !parts.is_empty() {
-                return Some(parts.join("\n"));
-            }
-        }
-    }
-
-    if let Some(arr) = val.as_array() {
-        let parts: Vec<String> = arr
-            .iter()
-            .filter_map(|p| {
-                if let Some(s) = p.as_str() {
-                    return Some(s.to_string());
-                }
-                if let Some(o) = p.as_object() {
-                    if let Some(t) = o.get("type").and_then(|v| v.as_str()) {
-                        if t == "tool_use" || t == "tool_result" {
-                            return None;
-                        }
-                    }
-                    if let Some(s) = o.get("text").and_then(|v| v.as_str()) {
-                        return Some(s.to_string());
-                    }
-                    if let Some(s) = o.get("content").and_then(|v| v.as_str()) {
-                        return Some(s.to_string());
-                    }
-                }
-                None
-            })
-            .collect();
-        if !parts.is_empty() {
-            return Some(parts.join("\n"));
-        }
-    }
-    None
-}
-
-fn extract_role(val: &Value) -> Option<String> {
-    if let Some(s) = val.get("role").and_then(|v| v.as_str()) {
-        return Some(s.to_string());
-    }
-    if let Some(s) = val.get("author").and_then(|v| v.as_str()) {
-        return Some(s.to_string());
-    }
-    if let Some(s) = val.get("sender").and_then(|v| v.as_str()) {
-        return Some(s.to_string());
-    }
-    if let Some(s) = val.get("from").and_then(|v| v.as_str()) {
-        return Some(s.to_string());
-    }
-    if let Some(s) = val.get("type").and_then(|v| v.as_str()) {
-        return Some(s.to_string());
-    }
-    None
 }
 
 fn extract_metadata_fields(val: &Value) -> (Option<String>, Option<i64>) {
@@ -394,7 +277,7 @@ impl ChatReader {
         Ok(list)
     }
 
-    pub fn get_messages_by_id(&self, id: &str) -> Result<(ConversationMeta, Vec<Message>)> {
+    pub fn get_transcript_by_id(&self, id: &str) -> Result<(ConversationMeta, Transcript)> {
         let projects = self.projects_root.clone();
         let mut found: Option<PathBuf> = None;
         for entry in WalkDir::new(&projects)
@@ -415,270 +298,37 @@ impl ChatReader {
         Self::parse_conversation_file(&file)
     }
 
-    pub fn get_messages_by_path<P: AsRef<Path>>(
+    pub fn get_transcript_by_path<P: AsRef<Path>>(
         &self,
         path: P,
-    ) -> Result<(ConversationMeta, Vec<Message>)> {
+    ) -> Result<(ConversationMeta, Transcript)> {
         Self::parse_conversation_file(path.as_ref())
     }
 
-    pub fn parse_conversation_file(path: &Path) -> Result<(ConversationMeta, Vec<Message>)> {
+    pub fn parse_conversation_file(path: &Path) -> Result<(ConversationMeta, Transcript)> {
         let id = path
             .file_stem()
             .and_then(|s| s.to_str())
             .ok_or_else(|| HistoryError::InvalidPath(path.to_path_buf()))?
             .to_string();
-        let f = File::open(path)?;
-        let mut msgs = Vec::new();
-        let mut summary: Option<String> = None;
-        let mut custom_title: Option<String> = None;
-        let mut meta_cwd: Option<String> = None;
-        let mut meta_created_at: Option<i64> = None;
-
-        fn flush_stream(
-            msgs: &mut Vec<Message>,
-            stream_role: &mut Option<String>,
-            stream_buf: &mut String,
-        ) {
-            if !stream_buf.trim().is_empty() {
-                let role = stream_role.clone().unwrap_or_else(|| "assistant".into());
-                msgs.push(Message {
-                    role: normalize_role(&role),
-                    content: stream_buf.trim().to_string(),
-                    model: None,
-                });
-                stream_buf.clear();
-                *stream_role = None;
-            }
-        }
-
-        let mut stream_role: Option<String> = None;
-        let mut stream_buf = String::new();
-        let mut streaming = false;
-        let mut current_model: Option<String> = None;
-
-        for line in BufReader::new(f).lines() {
-            let line = line?;
-            let v: Value = match serde_json::from_str(&line) {
-                Ok(v) => v,
-                Err(_) => continue,
-            };
-
-            if let Some(t) = v.get("type").and_then(|x| x.as_str()) {
-                if t == "summary" && summary.is_none() {
-                    summary = v
-                        .get("summary")
-                        .and_then(|x| x.as_str())
-                        .map(|s| s.to_string());
-                }
-                if t == "custom-title" {
-                    custom_title = v
-                        .get("customTitle")
-                        .and_then(|x| x.as_str())
-                        .map(|s| s.to_string());
-                }
-            }
-
-            if meta_cwd.is_none() || meta_created_at.is_none() {
-                let (maybe_cwd, maybe_created) = extract_metadata_fields(&v);
-                if meta_cwd.is_none() {
-                    meta_cwd = maybe_cwd;
-                }
-                if meta_created_at.is_none() {
-                    meta_created_at = maybe_created;
-                }
-                if (meta_cwd.is_none() || meta_created_at.is_none()) && v.get("message").is_some() {
-                    if let Some(msg_val) = v.get("message") {
-                        let (msg_cwd, msg_created) = extract_metadata_fields(msg_val);
-                        if meta_cwd.is_none() {
-                            meta_cwd = msg_cwd;
-                        }
-                        if meta_created_at.is_none() {
-                            meta_created_at = msg_created;
-                        }
-                    }
-                }
-            }
-
-            let is_streaming_event = v
-                .get("type")
-                .and_then(|t| t.as_str())
-                .map(|s| {
-                    matches!(
-                        s,
-                        "message_start"
-                            | "content_block_start"
-                            | "content_block_delta"
-                            | "message_stop"
-                    )
-                })
-                .unwrap_or(false);
-
-            if !is_streaming_event
-                && (v.get("message").is_some()
-                    || v.get("role").is_some()
-                    || v.get("content").is_some())
-            {
-                if streaming {
-                    streaming = false;
-                }
-                flush_stream(&mut msgs, &mut stream_role, &mut stream_buf);
-
-                let mval = v.get("message").cloned().unwrap_or(v.clone());
-                let role = extract_role(&mval).unwrap_or_else(|| "assistant".into());
-                if let Some(m) = mval.get("model").and_then(|x| x.as_str()) {
-                    if !m.is_empty() {
-                        current_model = Some(m.to_string());
-                    }
-                }
-
-                if let Some(arr) = mval.get("content").and_then(|x| x.as_array()) {
-                    let mut pushed_any = false;
-                    for item in arr {
-                        if let Some(obj) = item.as_object() {
-                            match obj.get("type").and_then(|x| x.as_str()) {
-                                Some("tool_use") => {
-                                    if let Some(message) = tool_use_message(obj) {
-                                        msgs.push(message);
-                                        pushed_any = true;
-                                    }
-                                }
-                                Some("tool_result") => {
-                                    let mut body = String::new();
-                                    if let Some(txt) = obj.get("content").and_then(|x| x.as_str()) {
-                                        if !txt.trim().is_empty() {
-                                            body.push_str("````\n");
-                                            body.push_str(txt);
-                                            body.push_str("\n````\n");
-                                        }
-                                    }
-                                    if !body.trim().is_empty() {
-                                        let mut pretty = String::from("◀ Tool Result\n\n");
-                                        pretty.push_str(&body);
-                                        msgs.push(Message {
-                                            role: "tool".into(),
-                                            content: pretty,
-                                            model: None,
-                                        });
-                                        pushed_any = true;
-                                    }
-                                }
-                                _ => {
-                                    if let Some(txt) = obj.get("text").and_then(|x| x.as_str()) {
-                                        if !txt.trim().is_empty() {
-                                            msgs.push(Message {
-                                                role: normalize_role(&role),
-                                                content: txt.to_string(),
-                                                model: current_model.clone(),
-                                            });
-                                            pushed_any = true;
-                                        }
-                                    }
-                                }
-                            }
-                        } else if let Some(s) = item.as_str() {
-                            if !s.trim().is_empty() {
-                                msgs.push(Message {
-                                    role: normalize_role(&role),
-                                    content: s.to_string(),
-                                    model: current_model.clone(),
-                                });
-                                pushed_any = true;
-                            }
-                        }
-                    }
-                    if let Some(tr) = v.get("toolUseResult").and_then(|x| x.as_object()) {
-                        if let Some(message) = tool_use_result_message(tr) {
-                            msgs.push(message);
-                            pushed_any = true;
-                        }
-                    }
-                    if !pushed_any {
-                        let content = extract_text(&mval).unwrap_or_default();
-                        if !content.trim().is_empty() {
-                            msgs.push(Message {
-                                role: normalize_role(&role),
-                                content,
-                                model: current_model.clone(),
-                            });
-                        }
-                    }
-                } else {
-                    if let Some(tr) = v.get("toolUseResult").and_then(|x| x.as_object()) {
-                        if let Some(message) = tool_use_result_message(tr) {
-                            msgs.push(message);
-                        }
-                    }
-                    let content = extract_text(&mval).unwrap_or_default();
-                    if !content.trim().is_empty() {
-                        msgs.push(Message {
-                            role: normalize_role(&role),
-                            content,
-                            model: current_model.clone(),
-                        });
-                    }
-                }
-                continue;
-            }
-
-            if let Some(t) = v.get("type").and_then(|x| x.as_str()) {
-                match t {
-                    "message_start" => {
-                        streaming = true;
-                        stream_buf.clear();
-                        stream_role = v
-                            .get("message")
-                            .and_then(extract_role)
-                            .or(Some("assistant".into()));
-                    }
-                    "content_block_delta" => {
-                        if let Some(delta) = v.get("delta") {
-                            if let Some(txt) = delta.get("text").and_then(|x| x.as_str()) {
-                                stream_buf.push_str(txt);
-                            }
-                        }
-                    }
-                    "content_block_start" => {
-                        if let Some(cb) = v.get("content_block") {
-                            if let Some(txt) = cb.get("text").and_then(|x| x.as_str()) {
-                                stream_buf.push_str(txt);
-                            }
-                        }
-                    }
-                    "message_stop" => {
-                        streaming = false;
-                        flush_stream(&mut msgs, &mut stream_role, &mut stream_buf);
-                    }
-                    _ => {}
-                }
-                continue;
-            }
-        }
-
-        if streaming {
-            flush_stream(&mut msgs, &mut stream_role, &mut stream_buf);
-        }
-        if summary.is_none() {
-            if let Some(last) = msgs
-                .iter()
-                .rev()
-                .find(|m| m.role == "assistant" && !m.content.trim().is_empty())
-            {
-                summary = Some(last.content.clone());
-            }
-        }
+        let (header, transcript) = parse_claude_file(path)?;
+        let summary = header.summary.or(header.ai_title).or_else(|| {
+            transcript
+                .last_assistant_text()
+                .map(|text| text.to_string())
+        });
         let meta = ConversationMeta {
             id,
             harness: Harness::Claude,
-            path: meta_cwd,
-            created_at: meta_created_at,
+            path: header.cwd,
+            created_at: header.created_at,
             file: path.to_path_buf(),
             summary,
-            custom_title,
+            custom_title: header.custom_title,
             updated_at: None,
             kind: SessionKind::File,
         };
-        Ok((meta, msgs))
+        Ok((meta, transcript))
     }
 
     pub fn earliest_message_time_ms<P: AsRef<Path>>(file: P) -> Option<i64> {
@@ -745,62 +395,6 @@ mod tests {
         }
         file.flush().expect("flush temp file");
         file
-    }
-
-    #[test]
-    fn parses_user_and_assistant_messages_without_duplicates() {
-        let file = write_jsonl(&[
-            r#"{"type":"user","message":{"role":"user","content":"List all available Skills\n"}}"#,
-            r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"There are currently no Skills available."}]}}"#,
-        ]);
-
-        let (_, messages) = ChatReader::parse_conversation_file(file.path()).expect("parse file");
-
-        let user_msgs: Vec<_> = messages.iter().filter(|m| m.role == "user").collect();
-        assert_eq!(user_msgs.len(), 1, "expected one user message");
-        assert!(user_msgs[0].content.contains("List all available Skills"));
-
-        let assistant_msgs: Vec<_> = messages.iter().filter(|m| m.role == "assistant").collect();
-        assert_eq!(assistant_msgs.len(), 1, "expected one assistant message");
-        assert_eq!(
-            assistant_msgs[0].content.trim(),
-            "There are currently no Skills available."
-        );
-    }
-
-    #[test]
-    fn parses_tool_use_result_stdout_and_stderr_once() {
-        let file = write_jsonl(&[
-            r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Ran command"}]},"toolUseResult":{"stdout":"hello","stderr":"warning"}}"#,
-        ]);
-
-        let (_, messages) = ChatReader::parse_conversation_file(file.path()).expect("parse file");
-        let tool_messages: Vec<_> = messages
-            .iter()
-            .filter(|message| message.role == "tool")
-            .collect();
-
-        assert_eq!(tool_messages.len(), 1, "expected one tool result message");
-        assert!(tool_messages[0].content.contains("Stdout:\n\n```\nhello"));
-        assert!(tool_messages[0].content.contains("Stderr:\n\n```\nwarning"));
-    }
-
-    #[test]
-    fn parses_tool_use_command_details() {
-        let file = write_jsonl(&[
-            r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","name":"Bash","input":{"command":"cargo test","description":"Run tests","cwd":"/tmp/project"}}]}}"#,
-        ]);
-
-        let (_, messages) = ChatReader::parse_conversation_file(file.path()).expect("parse file");
-        let assistant = messages
-            .iter()
-            .find(|message| message.role == "assistant")
-            .expect("assistant tool-use message");
-
-        assert!(assistant.content.contains("▶ Tool: Bash"));
-        assert!(assistant.content.contains("```bash\ncargo test\n```"));
-        assert!(assistant.content.contains("Description: Run tests"));
-        assert!(assistant.content.contains("cwd: \"/tmp/project\""));
     }
 
     #[test]

@@ -148,9 +148,10 @@ fn print_oldest_conversation(reader: &ChatReader) -> Result<()> {
 
     sort_conversations_by_earliest(&mut list);
     let pick = &list[0];
-    let (_, messages) = reader.get_messages_by_id(&pick.id)?;
-    for message in messages {
-        println!("{}:\n\n{}\n", message.role, message.content);
+    let (_, transcript) = reader.get_transcript_by_id(&pick.id)?;
+    let (_, lines) = crate::message_format::render_message_lines(&transcript, true, true);
+    for line in lines {
+        println!("{line}");
     }
     Ok(())
 }
@@ -164,15 +165,15 @@ fn export_oldest_conversation(reader: &ChatReader) -> Result<()> {
 
     sort_conversations_by_earliest(&mut list);
     let pick = &list[0];
-    let (meta, messages) = reader.get_messages_by_id(&pick.id)?;
-    let path = export_html(&pick.id, &meta.path.unwrap_or_default(), &messages)?;
+    let (meta, transcript) = reader.get_transcript_by_id(&pick.id)?;
+    let path = export_html(&pick.id, &meta.path.unwrap_or_default(), &transcript)?;
     println!("Exported: {}", path.display());
     Ok(())
 }
 
 fn export_conversation_by_id(reader: &ChatReader, id: &str) -> Result<()> {
-    let (meta, messages) = reader.get_messages_by_id(id)?;
-    let path = export_html(id, &meta.path.unwrap_or_default(), &messages)?;
+    let (meta, transcript) = reader.get_transcript_by_id(id)?;
+    let path = export_html(id, &meta.path.unwrap_or_default(), &transcript)?;
     println!("Exported: {}", path.display());
     Ok(())
 }

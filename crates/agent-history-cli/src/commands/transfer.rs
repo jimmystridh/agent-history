@@ -41,7 +41,7 @@ pub fn execute(
     args: &TransferArgs,
 ) -> Result<TransferOutput> {
     let source = find_source_session(history, filter, args)?;
-    let messages = history.get_messages_for(&source.locator())?;
+    let messages = history.get_transcript_for(&source.locator())?;
     let result = transfer_session(&source, &messages, args.to.into())?;
 
     Ok(TransferOutput {

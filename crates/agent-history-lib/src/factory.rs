@@ -10,8 +10,9 @@ use walkdir::WalkDir;
 use crate::error::{HistoryError, Result};
 use crate::formatting::{parse_rfc3339_ms, single_line};
 use crate::harness::Harness;
-use crate::reader::{line_timestamp, ChatReader, ConversationMeta, Message};
+use crate::reader::{line_timestamp, ChatReader, ConversationMeta};
 use crate::session::SessionKind;
+use crate::transcript::{Part, Role, Transcript, TranscriptBuilder, TurnMeta};
 
 /// Reader for Factory Droid sessions and missions stored under `~/.factory`.
 pub struct FactoryReader {
@@ -232,8 +233,8 @@ impl FactoryReader {
 
     /// Parse a Droid session file. Reuses the Claude Code block parser since
     /// Droid sessions share the same `message.content` block schema.
-    pub fn parse_session_file(path: &Path) -> Result<(ConversationMeta, Vec<Message>)> {
-        let (mut meta, mut msgs) = ChatReader::parse_conversation_file(path)?;
+    pub fn parse_session_file(path: &Path) -> Result<(ConversationMeta, Transcript)> {
+        let (mut meta, mut transcript) = ChatReader::parse_conversation_file(path)?;
         meta.harness = Harness::Droid;
         // Prefer the session_start title when available.
         if let Some(title) = read_session_title(path) {
@@ -246,17 +247,17 @@ impl FactoryReader {
         // Factory sessions store the model in a sibling settings.json; fill it
         // into assistant messages that did not carry one inline.
         if let Some(model) = read_session_model(path) {
-            for m in msgs.iter_mut() {
-                if m.model.is_none() && m.role == "assistant" {
-                    m.model = Some(model.clone());
+            for turn in transcript.turns.iter_mut() {
+                if turn.model.is_none() && turn.role == Role::Assistant {
+                    turn.model = Some(model.clone());
                 }
             }
         }
-        Ok((meta, msgs))
+        Ok((meta, transcript))
     }
 
     /// Render a Droid mission directory as a synthetic conversation.
-    pub fn parse_mission(path: &Path) -> Result<(ConversationMeta, Vec<Message>)> {
+    pub fn parse_mission(path: &Path) -> Result<(ConversationMeta, Transcript)> {
         let id = path
             .file_name()
             .and_then(|s| s.to_str())
@@ -272,7 +273,7 @@ impl FactoryReader {
             .and_then(|s| s.created_at.as_deref())
             .and_then(parse_rfc3339_ms);
 
-        let mut msgs = Vec::new();
+        let mut builder = TranscriptBuilder::new();
         // Prefer the mission_accepted title for the summary; fall back to mission.md.
         let mut summary: Option<String> = read_mission_progress_title(path)
             .as_deref()
@@ -287,11 +288,15 @@ impl FactoryReader {
                     if summary.is_none() {
                         summary = Some(single_line(trimmed, 240));
                     }
-                    msgs.push(Message {
-                        role: "user".into(),
-                        content: format!("🚀 Mission Brief\n\n{}", trimmed),
-                        model: None,
-                    });
+                    builder.push(
+                        "mission-brief",
+                        Role::User,
+                        TurnMeta::default(),
+                        Part::Text {
+                            key: "mission-brief".into(),
+                            text: trimmed.to_string(),
+                        },
+                    );
                 }
             }
         }
@@ -300,16 +305,32 @@ impl FactoryReader {
         let log_path = path.join("progress_log.jsonl");
         if log_path.exists() {
             if let Ok(file) = fs::File::open(&log_path) {
-                for line in BufReader::new(file)
+                for (index, line) in BufReader::new(file)
                     .lines()
                     .map_while(std::result::Result::ok)
+                    .enumerate()
                 {
                     let v: Value = match serde_json::from_str(&line) {
                         Ok(v) => v,
                         Err(_) => continue,
                     };
-                    if let Some(msg) = progress_event_to_message(&v) {
-                        msgs.push(msg);
+                    if let Some((role, text)) = progress_event_text(&v) {
+                        let key = format!("progress-{index}");
+                        let meta = TurnMeta {
+                            model: None,
+                            timestamp_ms: line_timestamp(&v),
+                        };
+                        let part = match role {
+                            Role::User => Part::Text {
+                                key: key.clone(),
+                                text,
+                            },
+                            Role::Assistant => Part::Notice {
+                                key: key.clone(),
+                                text,
+                            },
+                        };
+                        builder.push(&key, role, meta, part);
                     }
                 }
             }
@@ -329,17 +350,17 @@ impl FactoryReader {
                 .and_then(parse_rfc3339_ms),
             kind: SessionKind::FactoryMission,
         };
-        Ok((meta, msgs))
+        Ok((meta, builder.finish()))
     }
 
-    pub fn get_session_messages_by_id(&self, id: &str) -> Result<(ConversationMeta, Vec<Message>)> {
+    pub fn get_session_transcript_by_id(&self, id: &str) -> Result<(ConversationMeta, Transcript)> {
         let file = self
             .find_session_file(id)
             .ok_or_else(|| HistoryError::SessionNotFound(PathBuf::from(id)))?;
         Self::parse_session_file(&file)
     }
 
-    pub fn get_mission_by_id(&self, id: &str) -> Result<(ConversationMeta, Vec<Message>)> {
+    pub fn get_mission_by_id(&self, id: &str) -> Result<(ConversationMeta, Transcript)> {
         let dir = self.missions_root.join(id);
         if !dir.is_dir() {
             return Err(HistoryError::SessionNotFound(PathBuf::from(id)));
@@ -467,100 +488,48 @@ fn read_session_model(session_jsonl: &Path) -> Option<String> {
         .map(|s| s.to_string())
 }
 
-fn progress_event_to_message(v: &Value) -> Option<Message> {
+/// A mission progress-log event as a Transcript entry: the accepted mission is
+/// the user's request; everything else is a Notice from the agent side.
+fn progress_event_text(v: &Value) -> Option<(Role, String)> {
     let t = v.get("type").and_then(|x| x.as_str())?;
+    let field = |key: &str| v.get(key).and_then(|x| x.as_str()).unwrap_or("");
+    let notice = |text: String| Some((Role::Assistant, text));
     match t {
-        "mission_accepted" => {
-            let title = v.get("title").and_then(|x| x.as_str()).unwrap_or("");
-            Some(Message {
-                role: "user".into(),
-                content: format!("✅ Mission accepted: {}", title),
-                model: None,
-            })
-        }
-        "mission_run_started" | "mission_resumed" => {
-            let msg = v.get("message").and_then(|x| x.as_str()).unwrap_or(t);
-            Some(Message {
-                role: "assistant".into(),
-                content: format!("▶ {}", msg),
-                model: None,
-            })
-        }
-        "mission_paused" => Some(Message {
-            role: "assistant".into(),
-            content: "⏸ Mission paused".into(),
-            model: None,
-        }),
-        "worker_selected_feature" => {
-            let feature = v.get("featureId").and_then(|x| x.as_str()).unwrap_or("");
-            Some(Message {
-                role: "tool".into(),
-                content: format!("🎯 Selected feature: {}", feature),
-                model: None,
-            })
-        }
-        "worker_started" => {
-            let feature = v.get("featureId").and_then(|x| x.as_str()).unwrap_or("");
-            Some(Message {
-                role: "tool".into(),
-                content: format!("🚧 Worker started: {}", feature),
-                model: None,
-            })
-        }
-        "worker_completed" => {
-            let feature = v.get("featureId").and_then(|x| x.as_str()).unwrap_or("");
-            let state = v.get("successState").and_then(|x| x.as_str()).unwrap_or("");
-            Some(Message {
-                role: "tool".into(),
-                content: format!("✅ Worker completed: {} ({})", feature, state),
-                model: None,
-            })
-        }
-        "worker_failed" => {
-            let feature = v.get("featureId").and_then(|x| x.as_str()).unwrap_or("");
-            let reason = v.get("reason").and_then(|x| x.as_str()).unwrap_or("");
-            Some(Message {
-                role: "tool".into(),
-                content: format!("❌ Worker failed: {} — {}", feature, reason),
-                model: None,
-            })
-        }
-        "worker_paused" => Some(Message {
-            role: "tool".into(),
-            content: "⏸ Worker paused".into(),
-            model: None,
-        }),
+        "mission_accepted" => Some((Role::User, format!("Mission accepted: {}", field("title")))),
+        "mission_run_started" | "mission_resumed" => notice(
+            v.get("message")
+                .and_then(|x| x.as_str())
+                .unwrap_or(t)
+                .to_string(),
+        ),
+        "mission_paused" => notice("Mission paused".into()),
+        "worker_selected_feature" => notice(format!("Selected feature: {}", field("featureId"))),
+        "worker_started" => notice(format!("Worker started: {}", field("featureId"))),
+        "worker_completed" => notice(format!(
+            "Worker completed: {} ({})",
+            field("featureId"),
+            field("successState")
+        )),
+        "worker_failed" => notice(format!(
+            "Worker failed: {} — {}",
+            field("featureId"),
+            field("reason")
+        )),
+        "worker_paused" => notice("Worker paused".into()),
         "handoff_items_dismissed" => {
             let count = v
                 .get("dismissals")
                 .and_then(|x| x.as_array())
                 .map(|a| a.len())
                 .unwrap_or(0);
-            Some(Message {
-                role: "tool".into(),
-                content: format!("🗂 {} handoff item(s) dismissed", count),
-                model: None,
-            })
+            notice(format!("{count} handoff item(s) dismissed"))
         }
         "milestone_validation_triggered" => {
-            let milestone = v.get("milestone").and_then(|x| x.as_str()).unwrap_or("");
-            Some(Message {
-                role: "tool".into(),
-                content: format!("🔬 Validation triggered: {}", milestone),
-                model: None,
-            })
+            notice(format!("Validation triggered: {}", field("milestone")))
         }
         _ => {
-            let detail = v.get("message").and_then(|x| x.as_str()).unwrap_or("");
-            if detail.is_empty() {
-                None
-            } else {
-                Some(Message {
-                    role: "tool".into(),
-                    content: format!("{}: {}", t, detail),
-                    model: None,
-                })
-            }
+            let detail = field("message");
+            (!detail.is_empty()).then(|| (Role::Assistant, format!("{t}: {detail}")))
         }
     }
 }
@@ -595,11 +564,11 @@ mod tests {
         .unwrap();
         f.flush().unwrap();
 
-        let (meta, msgs) = FactoryReader::parse_session_file(&file).unwrap();
+        let (meta, transcript) = FactoryReader::parse_session_file(&file).unwrap();
         assert_eq!(meta.harness, Harness::Droid);
         assert_eq!(meta.custom_title.as_deref(), Some("My Droid Session"));
-        assert_eq!(msgs.iter().filter(|m| m.role == "user").count(), 1);
-        assert_eq!(msgs.iter().filter(|m| m.role == "assistant").count(), 1);
+        let roles: Vec<Role> = transcript.turns.iter().map(|turn| turn.role).collect();
+        assert_eq!(roles, vec![Role::User, Role::Assistant]);
     }
 
     #[test]
@@ -630,11 +599,11 @@ mod tests {
         .unwrap();
         log.flush().unwrap();
 
-        let (meta, msgs) = FactoryReader::parse_mission(&mission_dir).unwrap();
+        let (meta, transcript) = FactoryReader::parse_mission(&mission_dir).unwrap();
         assert_eq!(meta.harness, Harness::Droid);
         assert_eq!(meta.kind, SessionKind::FactoryMission);
         assert_eq!(meta.path.as_deref(), Some("/tmp/proj"));
         assert!(meta.summary.as_deref().unwrap().contains("Restore thing"));
-        assert!(!msgs.is_empty());
+        assert!(!transcript.turns.is_empty());
     }
 }

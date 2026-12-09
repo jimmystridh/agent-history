@@ -1,4 +1,4 @@
-use agent_history_lib::{archive_root_dir, Harness, Message};
+use agent_history_lib::{archive_root_dir, Harness, Transcript};
 use anyhow::Result;
 use crossterm::event::KeyCode;
 use std::collections::{HashMap, HashSet};
@@ -26,7 +26,7 @@ pub(crate) struct App {
     base_projects_dir: PathBuf,
     viewing_archive: bool,
     harness_filter: Option<Harness>,
-    messages_cache: HashMap<String, Vec<Message>>,
+    messages_cache: HashMap<String, Transcript>,
     last_archived: Option<ArchivedAction>,
     pub(crate) mode: Mode,
     pub(crate) list: ListState,
@@ -122,24 +122,26 @@ impl App {
     }
 
     pub(crate) fn cached_message_count(&self, id: &str) -> Option<usize> {
-        self.messages_cache.get(id).map(Vec::len)
+        self.messages_cache
+            .get(id)
+            .map(|transcript| transcript.turns.len())
     }
 
-    pub(crate) fn load_messages_for_row(&mut self, row: &RowItem) -> Option<Vec<Message>> {
+    pub(crate) fn load_messages_for_row(&mut self, row: &RowItem) -> Option<Transcript> {
         if let Some(cached) = self.messages_cache.get(&row.id) {
             return Some(cached.clone());
         }
 
         let messages = self
             .session_source()
-            .get_messages_for(&row.locator())
+            .get_transcript_for(&row.locator())
             .ok()?;
         self.cache_messages(row.id.clone(), messages.clone());
         Some(messages)
     }
 
-    pub(crate) fn cache_messages(&mut self, id: String, messages: Vec<Message>) {
-        if !messages.is_empty() {
+    pub(crate) fn cache_messages(&mut self, id: String, messages: Transcript) {
+        if !messages.turns.is_empty() {
             self.messages_cache.insert(id, messages);
         }
     }

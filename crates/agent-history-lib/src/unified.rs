@@ -8,8 +8,9 @@ use crate::factory::FactoryReader;
 use crate::harness::Harness;
 use crate::opencode::OpenCodeReader;
 use crate::paths::archive_root_dir;
-use crate::reader::{ChatReader, ConversationMeta, Message};
+use crate::reader::{ChatReader, ConversationMeta};
 use crate::session::{SessionKind, SessionLocator, SessionScope};
+use crate::transcript::Transcript;
 
 /// Aggregates session history from Claude Code, Codex, Droid, and OpenCode.
 pub struct AgentHistory {
@@ -126,22 +127,22 @@ impl AgentHistory {
             .unwrap_or_default()
     }
 
-    /// Fetch the full message transcript for a session.
-    pub fn get_messages_for(&self, locator: &SessionLocator) -> Result<Vec<Message>> {
-        Ok(self.get_meta_and_messages(locator)?.1)
+    /// Fetch the full Transcript for a session.
+    pub fn get_transcript_for(&self, locator: &SessionLocator) -> Result<Transcript> {
+        Ok(self.get_meta_and_transcript(locator)?.1)
     }
 
     /// Fetch the full transcript along with refreshed metadata.
-    pub fn get_meta_and_messages(
+    pub fn get_meta_and_transcript(
         &self,
         locator: &SessionLocator,
-    ) -> Result<(ConversationMeta, Vec<Message>)> {
+    ) -> Result<(ConversationMeta, Transcript)> {
         match locator {
             SessionLocator::ClaudeFile { file, .. } => ChatReader::parse_conversation_file(file),
             SessionLocator::CodexFile { file, .. } => CodexReader::parse_file(file),
             SessionLocator::FactorySession { file, .. } => FactoryReader::parse_session_file(file),
             SessionLocator::FactoryMission { file, .. } => FactoryReader::parse_mission(file),
-            SessionLocator::OpenCode { id, .. } => self.opencode.get_messages_by_id(id),
+            SessionLocator::OpenCode { id, .. } => self.opencode.get_transcript_by_id(id),
         }
     }
 

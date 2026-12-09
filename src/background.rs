@@ -40,10 +40,14 @@ pub(crate) fn spawn_list_search_worker(
     thread::spawn(move || {
         let mut results: Vec<RowItem> = Vec::new();
         for row in all_rows {
-            if let Ok(messages) = source.get_messages_for(&row.locator()) {
-                if messages
-                    .iter()
-                    .any(|message| query.matches(&message.content))
+            if let Ok(transcript) = source.get_transcript_for(&row.locator()) {
+                let outputs = transcript
+                    .tool_calls()
+                    .filter_map(|call| call.output.as_deref());
+                if transcript
+                    .searchable_text()
+                    .chain(outputs)
+                    .any(|text| query.matches(text))
                 {
                     results.push(row);
                 }

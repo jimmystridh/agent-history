@@ -1,43 +1,37 @@
-use agent_history_lib::Message;
+use agent_history_lib::{Part, Role, ToolCall, ToolStatus, Transcript};
 use anyhow::Result;
 use pulldown_cmark::{html, Event, Options, Parser};
 use std::fs;
 use std::path::PathBuf;
 
-pub(crate) fn export_html(title: &str, cwd: &str, messages: &[Message]) -> Result<PathBuf> {
+pub(crate) fn export_html(title: &str, cwd: &str, transcript: &Transcript) -> Result<PathBuf> {
     let mut body = String::new();
-    for message in messages {
-        let is_tool = message.role.contains("tool");
-        if is_tool {
-            let mut content = message.content.trim().to_string();
-            if let Some(rest) = content.strip_prefix("◀ Tool Result") {
-                content = rest.trim_start().to_string();
+    for turn in &transcript.turns {
+        let (class, heading) = match turn.role {
+            Role::User => ("role-user", "You".to_string()),
+            Role::Assistant => (
+                "role-assistant",
+                turn.model.clone().unwrap_or_else(|| "Agent".to_string()),
+            ),
+        };
+        let mut content = String::new();
+        for part in &turn.parts {
+            match part {
+                Part::Text { text, .. } => content.push_str(&md_to_html(text)),
+                Part::Thinking { text, .. } => content.push_str(&format!(
+                    "<details><summary>Thinking</summary>{}</details>",
+                    md_to_html(text)
+                )),
+                Part::Notice { text, .. } => {
+                    content.push_str(&format!("<p class=\"notice\">{}</p>", esc(text)))
+                }
+                Part::ToolCall(call) => content.push_str(&tool_call_html(call)),
             }
-
-            let lines = content.lines().count();
-            let escaped = esc(&content);
-            body.push_str(&format!(
-                "<section class=\"msg role-assistant\"><details><summary>Tool Result ({lines} lines)</summary><pre><code>{}</code></pre></details></section>",
-                escaped
-            ));
-        } else {
-            let role_title = if message.role == "user" {
-                "You".to_string()
-            } else {
-                message.model.clone().unwrap_or_else(|| "Agent".to_string())
-            };
-            let rendered = md_to_html(&message.content);
-            body.push_str(&format!(
-                "<section class=\"msg {}\"><h2>{}</h2><div class=\"content\">{}</div></section>",
-                if message.role == "user" {
-                    "role-user"
-                } else {
-                    "role-assistant"
-                },
-                esc(&role_title),
-                rendered
-            ));
         }
+        body.push_str(&format!(
+            "<section class=\"msg {class}\"><h2>{}</h2><div class=\"content\">{content}</div></section>",
+            esc(&heading)
+        ));
     }
 
     let doc = format!("<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width, initial-scale=1'><title>{}</title><style>:root{{color-scheme:light dark}}body{{font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Helvetica,Arial,sans-serif;margin:0;padding:24px;line-height:1.6}}header{{position:sticky;top:0;background:var(--bg,#fff);padding:12px 0 16px 0}}h1{{margin:0 0 4px 0;font-size:20px}}.meta{{color:#666;font-size:12px;margin-bottom:12px}}.msg{{margin:14px 0;padding:12px;border-radius:8px;border:1px solid #ddd}}.role-user{{background:rgba(46,204,113,0.08)}}.role-assistant{{background:rgba(52,152,219,0.08)}}.msg h2{{margin:0 0 8px 0;font-size:14px}}pre,code{{font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, Liberation Mono, Courier New, monospace}}pre{{background:#111;color:#eee;padding:12px;border-radius:6px;overflow:auto}}.content p{{margin:0 0 10px}}.content ul,.content ol{{padding-left:22px}}.content blockquote{{margin:8px 0;padding-left:10px;border-left:3px solid #ccc;color:#555}}</style></head><body><header><h1>{}</h1><div class='meta'>Path: {}</div></header>{}</body></html>", esc(title), esc(title), esc(cwd), body);
@@ -46,6 +40,23 @@ pub(crate) fn export_html(title: &str, cwd: &str, messages: &[Message]) -> Resul
     let file = out_dir.join(export_filename(title));
     fs::write(&file, doc)?;
     Ok(file)
+}
+
+fn tool_call_html(call: &ToolCall) -> String {
+    let status = match call.status {
+        ToolStatus::Failed => " (failed)",
+        ToolStatus::Running => " (running)",
+        ToolStatus::Succeeded => "",
+    };
+    let output = call.output.as_deref().unwrap_or("");
+    format!(
+        "<details class=\"tool\"><summary>{}: {}{} ({} lines)</summary><pre><code>{}</code></pre></details>",
+        esc(&call.name),
+        esc(&call.target),
+        status,
+        output.lines().count(),
+        esc(output)
+    )
 }
 
 fn export_filename(title: &str) -> String {

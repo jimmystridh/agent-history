@@ -1,4 +1,4 @@
-use agent_history_lib::{AgentHistory, Harness, Message, SessionLocator, SessionScope};
+use agent_history_lib::{AgentHistory, Harness, SessionLocator, SessionScope, Transcript};
 use anyhow::Result;
 use std::path::PathBuf;
 
@@ -37,8 +37,8 @@ impl SessionSource {
         rows
     }
 
-    pub(crate) fn get_messages_for(&self, locator: &SessionLocator) -> Result<Vec<Message>> {
-        Ok(self.history().get_messages_for(locator)?)
+    pub(crate) fn get_transcript_for(&self, locator: &SessionLocator) -> Result<Transcript> {
+        Ok(self.history().get_transcript_for(locator)?)
     }
 
     fn history(&self) -> AgentHistory {

@@ -1,4 +1,4 @@
-use agent_history_lib::{short_path, Harness};
+use agent_history_lib::{short_path, Harness, Part, Role, TokenUsage, ToolStatus, Turn};
 use anyhow::Result;
 use serde::Serialize;
 
@@ -83,20 +83,14 @@ fn truncate_str(s: &str, max_len: usize) -> String {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct MessageItem {
-    pub role: String,
-    pub content: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
 pub struct ConversationOutput {
     pub id: String,
     pub harness: Harness,
     pub path: Option<String>,
     pub summary: Option<String>,
-    pub messages: Vec<MessageItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<TokenUsage>,
+    pub turns: Vec<Turn>,
 }
 
 impl Formattable for ConversationOutput {
@@ -123,20 +117,39 @@ impl Formattable for ConversationOutput {
 
         out.push_str("\n---\n\n");
 
-        for msg in &self.messages {
-            let role_header = match msg.role.as_str() {
-                "user" => "## User".to_string(),
-                "assistant" => format!("## {}", msg.model.as_deref().unwrap_or("Agent")),
-                "tool" => "## Tool".to_string(),
-                other => format!("## {}", other),
+        for turn in &self.turns {
+            let heading = match turn.role {
+                Role::User => "User",
+                Role::Assistant => turn.model.as_deref().unwrap_or("Agent"),
             };
-            out.push_str(&role_header);
-            out.push_str("\n\n");
-            out.push_str(&msg.content);
-            out.push_str("\n\n");
+            out.push_str(&format!("## {heading}\n\n"));
+            for part in &turn.parts {
+                out.push_str(&part_markdown(part));
+                out.push_str("\n\n");
+            }
         }
 
         Ok(out)
+    }
+}
+
+fn part_markdown(part: &Part) -> String {
+    match part {
+        Part::Text { text, .. } => text.clone(),
+        Part::Thinking { text, .. } => format!("> _Thinking:_ {}", text.replace('\n', "\n> ")),
+        Part::Notice { text, .. } => format!("_{text}_"),
+        Part::ToolCall(call) => {
+            let status = match call.status {
+                ToolStatus::Failed => " — failed",
+                ToolStatus::Running => " — running",
+                ToolStatus::Succeeded => "",
+            };
+            let mut out = format!("**{}** `{}`{}", call.name, call.target, status);
+            if let Some(output) = &call.output {
+                out.push_str(&format!("\n\n```\n{}\n```", output.trim_end()));
+            }
+            out
+        }
     }
 }
 

@@ -8,7 +8,8 @@ use crate::error::{HistoryError, Result};
 use crate::formatting::single_line;
 use crate::harness::Harness;
 use crate::paths::encode_path_to_dir_name;
-use crate::reader::{ConversationMeta, Message};
+use crate::reader::ConversationMeta;
+use crate::transcript::{Part, Role, Transcript};
 use crate::writer::generate_uuid;
 
 /// `cli_version` stamped into transferred Codex `session_meta` records. Codex
@@ -53,15 +54,15 @@ pub struct TransferResult {
 
 pub fn transfer_session(
     meta: &ConversationMeta,
-    messages: &[Message],
+    transcript: &Transcript,
     target_harness: Harness,
 ) -> Result<TransferResult> {
-    transfer_session_with_roots(meta, messages, target_harness, &TransferRoots::discover())
+    transfer_session_with_roots(meta, transcript, target_harness, &TransferRoots::discover())
 }
 
 pub fn transfer_session_with_roots(
     meta: &ConversationMeta,
-    messages: &[Message],
+    transcript: &Transcript,
     target_harness: Harness,
     roots: &TransferRoots,
 ) -> Result<TransferResult> {
@@ -79,6 +80,8 @@ pub fn transfer_session_with_roots(
         ));
     }
 
+    let messages = entries_from_transcript(transcript);
+    let messages = messages.as_slice();
     if messages.is_empty() {
         return Err(HistoryError::InvalidTransfer(
             "cannot transfer a session with no messages".to_string(),
@@ -158,12 +161,12 @@ fn write_claude_jsonl(
     new_id: &str,
     cwd: &str,
     created_ms: i64,
-    messages: &[Message],
+    messages: &[Entry],
 ) -> Result<()> {
     let mut parent_uuid: Option<String> = None;
     for (index, message) in messages.iter().enumerate() {
         let uuid = generate_uuid();
-        let role = claude_resume_role(&message.role);
+        let role = role_name(message.role);
         let body = claude_message_body(message, role, &uuid);
 
         write_line(
@@ -192,7 +195,7 @@ fn write_codex_jsonl(
     new_id: &str,
     cwd: &str,
     created_ms: i64,
-    messages: &[Message],
+    messages: &[Entry],
 ) -> Result<()> {
     // Codex resolves `codex resume <id>` against its `threads` SQLite index,
     // which it populates by deserializing this `session_meta` record. A partial
@@ -218,7 +221,7 @@ fn write_codex_jsonl(
     )?;
 
     for (index, message) in messages.iter().enumerate() {
-        let role = normalized_message_role(&message.role);
+        let role = role_name(message.role);
         let content_type = if role == "user" {
             "input_text"
         } else {
@@ -251,7 +254,7 @@ fn write_droid_jsonl(
     cwd: &str,
     created_ms: i64,
     summary: &str,
-    messages: &[Message],
+    messages: &[Entry],
 ) -> Result<()> {
     write_line(
         file,
@@ -271,7 +274,7 @@ fn write_droid_jsonl(
                 "type": "message",
                 "timestamp": iso_timestamp(message_time(created_ms, index)),
                 "message": {
-                    "role": normalized_message_role(&message.role),
+                    "role": role_name(message.role),
                     "content": [
                         {
                             "type": "text",
@@ -285,7 +288,7 @@ fn write_droid_jsonl(
     Ok(())
 }
 
-fn transfer_summary(meta: &ConversationMeta, messages: &[Message]) -> String {
+fn transfer_summary(meta: &ConversationMeta, messages: &[Entry]) -> String {
     meta.summary
         .as_deref()
         .map(|summary| single_line(summary, 240))
@@ -293,28 +296,13 @@ fn transfer_summary(meta: &ConversationMeta, messages: &[Message]) -> String {
         .or_else(|| {
             messages
                 .iter()
-                .find(|message| message.role == "user" && !message.content.trim().is_empty())
+                .find(|message| message.role == Role::User && !message.content.trim().is_empty())
                 .map(|message| single_line(&message.content, 240))
         })
         .unwrap_or_else(|| format!("Transferred from {} {}", meta.harness.badge(), meta.id))
 }
 
-fn normalized_message_role(role: &str) -> &'static str {
-    match role {
-        "user" => "user",
-        "tool" => "tool",
-        _ => "assistant",
-    }
-}
-
-fn claude_resume_role(role: &str) -> &'static str {
-    match role {
-        "assistant" => "assistant",
-        _ => "user",
-    }
-}
-
-fn claude_message_body(message: &Message, role: &str, uuid: &str) -> Value {
+fn claude_message_body(message: &Entry, role: &str, uuid: &str) -> Value {
     if role == "assistant" {
         json!({
             "model": message
@@ -338,18 +326,51 @@ fn claude_message_body(message: &Message, role: &str, uuid: &str) -> Value {
             }
         })
     } else {
-        let content = if message.role == "tool" {
-            format!(
-                "Tool output from transferred session:\n\n{}",
-                message.content
-            )
-        } else {
-            message.content.clone()
-        };
         json!({
             "role": "user",
-            "content": content
+            "content": message.content
         })
+    }
+}
+
+/// The target Harness cannot represent the source's Tool calls, so a
+/// transferred Session carries each one as assistant text with its output.
+#[derive(Debug, Clone)]
+struct Entry {
+    role: Role,
+    content: String,
+    model: Option<String>,
+}
+
+fn entries_from_transcript(transcript: &Transcript) -> Vec<Entry> {
+    let mut entries = Vec::new();
+    for turn in &transcript.turns {
+        for part in &turn.parts {
+            let content = match part {
+                Part::Text { text, .. } | Part::Notice { text, .. } => text.clone(),
+                Part::Thinking { .. } => continue,
+                Part::ToolCall(call) => {
+                    let mut content = format!("Tool call {}: {}", call.name, call.target);
+                    if let Some(output) = &call.output {
+                        content.push_str(&format!("\n\n```\n{output}\n```"));
+                    }
+                    content
+                }
+            };
+            entries.push(Entry {
+                role: turn.role,
+                content,
+                model: turn.model.clone(),
+            });
+        }
+    }
+    entries
+}
+
+fn role_name(role: Role) -> &'static str {
+    match role {
+        Role::User => "user",
+        Role::Assistant => "assistant",
     }
 }
 
@@ -393,12 +414,36 @@ mod tests {
         }
     }
 
-    fn messages() -> Vec<Message> {
-        vec![
-            Message::new("user", "hello"),
-            Message::new("assistant", "hi").with_model("gpt-test"),
-            Message::new("tool", "tool output"),
-        ]
+    fn messages() -> Transcript {
+        use crate::transcript::{ToolCall, TranscriptBuilder, TurnMeta};
+        let mut builder = TranscriptBuilder::new();
+        let text = |key: &str, text: &str| Part::Text {
+            key: key.into(),
+            text: text.into(),
+        };
+        builder.push("u", Role::User, TurnMeta::default(), text("u", "hello"));
+        let assistant = TurnMeta {
+            model: Some("gpt-test".into()),
+            timestamp_ms: None,
+        };
+        builder.push("a", Role::Assistant, assistant.clone(), text("a", "hi"));
+        let mut call = ToolCall::new("t", "Bash", serde_json::json!({"command": "ls"}));
+        call.finish(Some("tool output".into()), false);
+        builder.push("a", Role::Assistant, assistant, Part::ToolCall(call));
+        builder.finish()
+    }
+
+    fn texts(transcript: &Transcript) -> Vec<(Role, String)> {
+        transcript
+            .turns
+            .iter()
+            .flat_map(|turn| {
+                turn.parts.iter().filter_map(move |part| match part {
+                    Part::Text { text, .. } => Some((turn.role, text.clone())),
+                    _ => None,
+                })
+            })
+            .collect()
     }
 
     fn roots(temp: &TempDir) -> TransferRoots {
@@ -446,13 +491,12 @@ mod tests {
         assert_eq!(meta.harness, Harness::Codex);
         assert_eq!(meta.id, result.new_id);
         assert_eq!(meta.path.as_deref(), Some("/work/app"));
+        let parsed = texts(&parsed);
         assert_eq!(parsed.len(), 3);
-        assert_eq!(parsed[0].role, "user");
-        assert_eq!(parsed[0].content, "hello");
-        assert_eq!(parsed[1].role, "assistant");
-        assert_eq!(parsed[1].content, "hi");
-        assert_eq!(parsed[2].role, "tool");
-        assert_eq!(parsed[2].content, "tool output");
+        assert_eq!(parsed[0], (Role::User, "hello".to_string()));
+        assert_eq!(parsed[1], (Role::Assistant, "hi".to_string()));
+        assert_eq!(parsed[2].0, Role::Assistant);
+        assert!(parsed[2].1.contains("tool output"));
     }
 
     #[test]
@@ -475,11 +519,11 @@ mod tests {
             crate::ChatReader::parse_conversation_file(&result.new_path).expect("parse claude");
         assert_eq!(meta.harness, Harness::Claude);
         assert_eq!(meta.path.as_deref(), Some("/work/app"));
+        let parsed = texts(&parsed);
         assert_eq!(parsed.len(), 3);
-        assert_eq!(parsed[0].role, "user");
-        assert_eq!(parsed[1].role, "assistant");
-        assert_eq!(parsed[2].role, "user");
-        assert!(parsed[2].content.contains("Tool output"));
+        assert_eq!(parsed[0].0, Role::User);
+        assert_eq!(parsed[1].0, Role::Assistant);
+        assert!(parsed[2].1.contains("Tool call Bash: ls"));
 
         let raw = std::fs::read_to_string(&result.new_path).expect("read claude transfer");
         let records: Vec<Value> = raw
@@ -520,10 +564,8 @@ mod tests {
         assert_eq!(meta.harness, Harness::Droid);
         assert_eq!(meta.path.as_deref(), Some("/work/app"));
         assert_eq!(meta.summary.as_deref(), Some("Source summary"));
-        assert_eq!(parsed.len(), 3);
-        assert_eq!(parsed[0].role, "user");
-        assert_eq!(parsed[1].role, "assistant");
-        assert_eq!(parsed[2].role, "tool");
+        let roles: Vec<Role> = texts(&parsed).into_iter().map(|(role, _)| role).collect();
+        assert_eq!(roles, vec![Role::User, Role::Assistant, Role::Assistant]);
     }
 
     #[test]
