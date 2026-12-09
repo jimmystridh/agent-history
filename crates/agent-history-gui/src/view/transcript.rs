@@ -596,6 +596,7 @@ pub fn diff_markdown(edit: &FileEdit, with_path: bool, cwd: Option<&str>) -> Str
         EditChange::Replace { old, new } => similar::TextDiff::from_lines(old, new)
             .unified_diff()
             .context_radius(3)
+            .missing_newline_hint(false)
             .to_string()
             .lines()
             .filter(|line| !line.starts_with("--- ") && !line.starts_with("+++ "))
