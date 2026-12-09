@@ -138,6 +138,7 @@ pub struct SettingsForm {
     pub commands: Vec<(Harness, TextEdit)>,
 }
 
+#[derive(Debug, Clone)]
 pub struct Toast {
     pub id: u64,
     pub title: String,

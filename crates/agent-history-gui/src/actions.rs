@@ -335,3 +335,175 @@ fn failure(title: &str, detail: String) -> ActionOutcome {
         refresh: false,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use agent_history_lib::{AgentHistory, ConversationMeta, Harness};
+    use rune::{Runtime, TextEdit};
+
+    use super::*;
+    use crate::state::{Dialog, Toast};
+
+    fn demo() -> Runtime<App> {
+        rune::App::new(crate::spec(|| crate::demo_app(false)))
+            .headless_runtime((1280.0, 820.0), rune::Env::new(true, 1.0))
+    }
+
+    fn key_titled(rt: &Runtime<App>, title: &str) -> SessionKey {
+        rt.state
+            .catalog
+            .entries()
+            .find(|entry| entry.title.contains(title))
+            .map(|entry| entry.key())
+            .unwrap_or_else(|| panic!("no demo session titled {title:?}"))
+    }
+
+    fn act(rt: &mut Runtime<App>, key: &SessionKey, action: &str) {
+        let (key, action) = (key.clone(), action.to_string());
+        rt.update(move |s, tx| perform(s, &key, &action, tx));
+    }
+
+    fn answer_dialog(rt: &mut Runtime<App>, text: &str) {
+        let text = text.to_string();
+        rt.update(move |s, _| {
+            match &mut s.dialog {
+                Some(Dialog::Rename { edit, .. } | Dialog::Repath { edit, .. }) => {
+                    *edit = TextEdit::new(text)
+                }
+                other => panic!("expected a text dialog, got {}", other.is_some()),
+            }
+            submit_dialog(s);
+        });
+    }
+
+    /// The toast the action ends with, once its worker reports back.
+    fn outcome(rt: &mut Runtime<App>) -> Toast {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            rt.update(|s, _| {
+                s.drain();
+            });
+            if let Some(toast) = rt.state.toasts.last() {
+                let toast = toast.clone();
+                rt.update(|s, _| s.toasts.clear());
+                assert!(!toast.failed, "{}: {:?}", toast.title, toast.detail);
+                return toast;
+            }
+            assert!(Instant::now() < deadline, "the action never reported back");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn fresh(rt: &Runtime<App>) -> AgentHistory {
+        AgentHistory::with_roots(rt.state.roots.clone())
+    }
+
+    fn live(rt: &Runtime<App>, harness: Harness) -> Vec<ConversationMeta> {
+        fresh(rt).list_sessions(Some(harness))
+    }
+
+    #[test]
+    fn codex_sessions_rename_duplicate_and_archive() {
+        let mut rt = demo();
+        let key = key_titled(&rt, "Fix flaky webhook signature test");
+        assert_eq!(key.harness, Harness::Codex);
+        let before = live(&rt, Harness::Codex).len();
+
+        act(&mut rt, &key, "rename");
+        answer_dialog(&mut rt, "Webhook clock fix");
+        outcome(&mut rt);
+        let renamed = live(&rt, Harness::Codex)
+            .into_iter()
+            .find(|m| m.id == key.id)
+            .unwrap();
+        assert_eq!(renamed.title(), Some("Webhook clock fix"));
+
+        act(&mut rt, &key, "duplicate");
+        outcome(&mut rt);
+        assert_eq!(
+            live(&rt, Harness::Codex).len(),
+            before + 1,
+            "a copy is listed"
+        );
+
+        act(&mut rt, &key, "archive");
+        outcome(&mut rt);
+        assert!(
+            live(&rt, Harness::Codex).iter().all(|m| m.id != key.id),
+            "archived sessions leave the list"
+        );
+        let archived = fresh(&rt).list_archived_sessions(Some(Harness::Codex));
+        assert!(
+            archived.iter().any(|m| m.id == key.id),
+            "and show up in the archive"
+        );
+    }
+
+    #[test]
+    fn claude_sessions_move_and_copy_to_codex() {
+        let mut rt = demo();
+        let key = key_titled(&rt, "Retry billing client on 503");
+        assert_eq!(key.harness, Harness::Claude);
+        let codex_before = live(&rt, Harness::Codex).len();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let elsewhere = elsewhere
+            .path()
+            .canonicalize()
+            .unwrap()
+            .display()
+            .to_string();
+
+        act(&mut rt, &key, "repath");
+        answer_dialog(&mut rt, &elsewhere);
+        outcome(&mut rt);
+        let moved = live(&rt, Harness::Claude);
+        assert!(
+            moved
+                .iter()
+                .any(|m| m.path.as_deref() == Some(elsewhere.as_str())),
+            "the session now runs in {elsewhere}"
+        );
+
+        let moved_key = moved
+            .iter()
+            .find(|m| m.path.as_deref() == Some(elsewhere.as_str()))
+            .map(|m| SessionKey {
+                harness: Harness::Claude,
+                id: m.id.clone(),
+            })
+            .unwrap();
+        rt.update(|s, _| s.load_now());
+        act(
+            &mut rt,
+            &moved_key,
+            &format!("transfer:{}", Harness::Codex.badge()),
+        );
+        let copied = outcome(&mut rt);
+        assert!(copied.title.contains("Codex"), "{}", copied.title);
+        assert_eq!(live(&rt, Harness::Codex).len(), codex_before + 1);
+    }
+
+    #[test]
+    fn exports_write_an_html_file() {
+        let mut rt = demo();
+        let key = key_titled(&rt, "Retry billing client on 503");
+
+        act(&mut rt, &key, "export");
+
+        let toast = rt
+            .state
+            .toasts
+            .last()
+            .cloned()
+            .expect("export reports at once");
+        assert!(!toast.failed, "{:?}", toast.detail);
+        let file = std::path::PathBuf::from(toast.detail.expect("the exported file"));
+        let html = std::fs::read_to_string(&file).unwrap();
+        assert!(
+            html.contains("Retry billing client"),
+            "the export carries the title"
+        );
+    }
+}
