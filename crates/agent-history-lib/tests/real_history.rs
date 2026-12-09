@@ -122,3 +122,36 @@ fn tailing_the_newest_claude_session_costs_only_new_bytes() {
         .iter()
         .all(|(change, _)| *change != TailChange::Reloaded));
 }
+
+/// `AH_INDEX_PATH=/tmp/x.sqlite cargo test --release --test real_history building -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn building_the_search_index_over_real_history() {
+    use agent_history_lib::SearchIndex;
+    use std::time::Instant;
+    let path = std::env::var("AH_INDEX_PATH").expect("AH_INDEX_PATH");
+    let history = AgentHistory::new();
+    let sessions = history.list_sessions(None);
+    let index = SearchIndex::open(std::path::Path::new(&path)).expect("open");
+    let started = Instant::now();
+    let mut last = 0;
+    let stats = index
+        .sync(&history, &sessions, |p| {
+            if p.done >= last + 1000 || p.done == p.total {
+                last = p.done;
+                println!("{}/{} after {:?}", p.done, p.total, started.elapsed());
+            }
+        })
+        .expect("sync");
+    let built = started.elapsed();
+    let resync = Instant::now();
+    let again = index.sync(&history, &sessions, |_| {}).expect("resync");
+    let resynced = resync.elapsed();
+    let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    for query in ["fn verify_signature", "flaky", "datadoghq.eu", "tremendous"] {
+        let search = Instant::now();
+        let hits = index.search(query, 20).expect("search");
+        println!("{query:?}: {} hits in {:?}; first: {:?}", hits.len(), search.elapsed(), hits.first().map(|h| &h.snippet));
+    }
+    println!("{stats:?} in {built:?}; resync {again:?} in {resynced:?}; {} MB", size / 1_000_000);
+}

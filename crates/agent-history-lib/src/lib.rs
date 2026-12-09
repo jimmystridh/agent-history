@@ -36,6 +36,7 @@ pub mod paths;
 pub mod project;
 pub mod reader;
 pub mod resume;
+pub mod search;
 pub mod session;
 pub mod settings;
 pub mod tail;
@@ -62,6 +63,7 @@ pub use paths::{
 pub use project::{Project, ProjectResolver};
 pub use reader::{short_path, sort_conversations_by_earliest, ChatReader, ConversationMeta};
 pub use resume::ResumeCommand;
+pub use search::{IndexProgress, SearchHit, SearchIndex, SyncStats};
 pub use session::{SessionKind, SessionLocator, SessionScope};
 pub use settings::Settings;
 pub use tail::{TailChange, TranscriptTail};
