@@ -45,8 +45,12 @@ One contiguous contribution by a single role (user or assistant) within a Transc
 _Avoid_: Message, entry
 
 **Part**:
-One typed piece of a Turn: text, thinking, or a Tool call.
+One typed piece of a Turn: text, thinking, a Tool call, or a Notice.
 _Avoid_: Block, chunk, content item
+
+**Notice**:
+A Part recording something the Harness did rather than something said, such as compacting context or a mission's progress.
+_Avoid_: Event, system message, status
 
 **Tool call**:
 A Part recording one action the assistant asked a tool to perform, together with that action's result and outcome.
