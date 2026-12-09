@@ -4,9 +4,10 @@
 use std::borrow::Cow;
 
 use agent_history_lib::{Harness, SessionScope};
+use rune::Shadow;
 use rune::{col, icon, row, text, Cursor, El, PopupMenu, Tx};
 use rune_kit::shell::{RowStatus, Sidebar, SidebarHeader, SidebarRow};
-use rune_kit::{Kit, SegmentedControl};
+use rune_kit::Kit;
 use rune_theme_opencode::icons;
 
 use crate::catalog::{relative_time, RecentOrder, SidebarItem, SidebarMode};
@@ -25,21 +26,7 @@ pub fn view(s: &App, k: &'static Kit) -> El {
         .on_select(|s: &mut App, _| s.open_palette())
         .build(k)
         .key("sidebar-search");
-    let mode = SegmentedControl::new(
-        &["Projects", "Recent"],
-        Some(usize::from(s.mode == SidebarMode::ByDate)),
-    )
-    .label("Group sessions")
-    .on_pick(|s: &mut App, i, _| {
-        s.set_mode(if i == 1 {
-            SidebarMode::ByDate
-        } else {
-            SidebarMode::ByProject
-        })
-    })
-    .build(k)
-    .key("sidebar-mode")
-    .grow(1.0);
+    let mode = mode_toggle(s.mode, k);
     let filter_label = s.filter.map(Harness::label).unwrap_or("All");
     let filter = menu_button(filter_label, "Filter by harness", k)
         .key("harness-filter")
@@ -236,9 +223,66 @@ fn menu_button(label: &str, accessible: &'static str, k: &Kit) -> El {
                 .font(k.ty.small_medium)
                 .color(k.c.text_muted),
         )
-        .child(
-            icon(&icons::CHEVRON_RIGHT, 10.0)
-                .color(k.c.icon_faint)
-                .rotate(90.0),
-        )
+        .child(icon(&icons::CHEVRON_DOWN, 12.0).color(k.c.icon_faint))
+}
+
+/// Projects / Recent: equal segments with the chosen one raised inside an
+/// inset groove, sized by the sidebar rather than a fixed width.
+fn mode_toggle(current: SidebarMode, k: &Kit) -> El {
+    const HEIGHT: f32 = 30.0;
+    const INSET: f32 = 3.0;
+    // The theme's raised surfaces are darker than its groove in dark mode, so
+    // the chosen segment would read as pressed in; pick tones that lift it.
+    let (groove, raised) = if k.dark {
+        (k.c.surface_base, k.c.surface_weak)
+    } else {
+        (k.c.surface_weak, k.c.surface_raised)
+    };
+    let segment = |label: &'static str, mode: SidebarMode| {
+        let on = current == mode;
+        let segment = row()
+            .key(mode.setting())
+            .grow(1.0)
+            .min_w(0.0)
+            .h(HEIGHT - 2.0 * INSET)
+            .center()
+            .radius(k.radius.md - INSET / 2.0)
+            .cursor(Cursor::Pointer)
+            .role("radio")
+            .checked(on)
+            .label(label)
+            .on_press(move |s: &mut App| s.set_mode(mode))
+            .child(text(label).font(k.ty.small_medium).truncate().color(if on {
+                k.c.text_strong
+            } else {
+                k.c.text_muted
+            }));
+        if on {
+            segment.fill(raised).box_shadow(Shadow {
+                spread: 0.5,
+                color: k.c.border_base,
+                ..Default::default()
+            })
+        } else {
+            segment.hover_fill(k.c.surface_hover)
+        }
+    };
+    row()
+        .key("sidebar-mode")
+        .role("radiogroup")
+        .label("Group sessions")
+        .grow(1.0)
+        .min_w(0.0)
+        .h(HEIGHT)
+        .padding(INSET)
+        .gap(2.0)
+        .radius(k.radius.md + INSET / 2.0)
+        .fill(groove)
+        .box_shadow(Shadow {
+            spread: 0.5,
+            color: k.c.border_weak,
+            ..Default::default()
+        })
+        .child(segment("Projects", SidebarMode::ByProject))
+        .child(segment("Recent", SidebarMode::ByDate))
 }
