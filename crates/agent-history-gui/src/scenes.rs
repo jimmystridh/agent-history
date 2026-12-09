@@ -3,7 +3,7 @@
 use agent_history_lib::{SearchIndex, SessionScope};
 
 use crate::blocks::BlockKind;
-use crate::catalog::SidebarMode;
+use crate::catalog::{RecentOrder, SidebarMode};
 use crate::state::{App, ChildState, IndexStatus};
 
 type Scene = (&'static str, fn(&mut App));
@@ -11,10 +11,15 @@ type Scene = (&'static str, fn(&mut App));
 pub const SCENES: &[Scene] = &[
     ("projects", |_| {}),
     ("recent", |s| s.set_mode(SidebarMode::ByDate)),
+    ("recent-created", |s| {
+        s.set_mode(SidebarMode::ByDate);
+        s.set_recent_order(RecentOrder::Created);
+    }),
     ("transcript", |s| open(s, "Retry billing client")),
     ("steps", steps),
     ("subagent", subagent),
     ("codex", |s| open(s, "Fix flaky webhook")),
+    ("antigravity", |s| open(s, "Fix flaky retry test")),
     ("palette", palette),
     ("settings", |s| s.open_settings()),
     ("archive", archive),
