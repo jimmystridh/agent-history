@@ -6,7 +6,7 @@
 //! Session's text is indexed under its parent. Sessions are re-indexed only
 //! when their file (or OpenCode's update time) changes.
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, TransactionBehavior};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::ops::Range;
@@ -66,6 +66,8 @@ impl SearchIndex {
             fs::create_dir_all(parent)?;
         }
         let conn = Connection::open(path)?;
+        // The TUI and the desktop app may sync the same index at once.
+        conn.busy_timeout(std::time::Duration::from_secs(30))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -141,7 +143,7 @@ impl SearchIndex {
             drop(sender);
 
             let mut conn = self.conn.lock().expect("search index");
-            let mut tx = conn.transaction()?;
+            let mut tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             for key in &removed {
                 delete(&tx, key)?;
             }
@@ -157,7 +159,7 @@ impl SearchIndex {
                 )?;
                 if (done + 1) % 200 == 0 {
                     tx.commit()?;
-                    tx = conn.transaction()?;
+                    tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
                 }
                 progress(IndexProgress {
                     done: done + 1,
