@@ -33,6 +33,7 @@ pub mod index;
 pub mod opencode;
 pub mod operations;
 pub mod paths;
+pub mod preview;
 pub mod project;
 pub mod reader;
 pub mod resume;
@@ -60,6 +61,7 @@ pub use operations::{MutationOutcome, SessionOperation};
 pub use paths::{
     archive_root_dir, compute_relative_path, config_dir, data_dir, encode_path_to_dir_name,
 };
+pub use preview::SessionPreview;
 pub use project::{Project, ProjectResolver};
 pub use reader::{short_path, sort_conversations_by_earliest, ChatReader, ConversationMeta};
 pub use resume::ResumeCommand;
