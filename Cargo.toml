@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/agent-history-lib", "crates/agent-history-cli"]
+members = ["crates/agent-history-lib", "crates/agent-history-cli", "crates/agent-history-gui"]
 
 [workspace.package]
 edition = "2021"
@@ -34,3 +34,16 @@ tempfile = "3.12"
 rusqlite = { version = "0.31", features = ["bundled"] }
 
 [dev-dependencies]
+
+# Rune (the desktop app's UI framework) needs its patched crates at the same rev
+# as its own dependency; cargo only reads patches from the workspace root.
+[patch.crates-io]
+winit = { git = "https://github.com/anomalyco/rune", rev = "140be42cbb9ae3aa843d7301fd3a12ea32cbaf43" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "140be42cbb9ae3aa843d7301fd3a12ea32cbaf43" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "140be42cbb9ae3aa843d7301fd3a12ea32cbaf43" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "140be42cbb9ae3aa843d7301fd3a12ea32cbaf43" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "140be42cbb9ae3aa843d7301fd3a12ea32cbaf43" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "140be42cbb9ae3aa843d7301fd3a12ea32cbaf43" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "140be42cbb9ae3aa843d7301fd3a12ea32cbaf43" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "140be42cbb9ae3aa843d7301fd3a12ea32cbaf43" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "140be42cbb9ae3aa843d7301fd3a12ea32cbaf43" }

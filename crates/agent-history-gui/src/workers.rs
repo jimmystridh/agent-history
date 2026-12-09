@@ -1,0 +1,382 @@
+//! Work that runs off the UI thread. Each worker sends its results to the
+//! app's inbox and wakes the window; `App::drain` applies them in `poll`.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use agent_history_lib::{
+    AgentHistory, HistoryRoots, IndexProgress, ProjectResolver, SearchHit, SearchIndex,
+    SessionLocator, SessionScope, SyncStats, TailChange, Transcript,
+};
+use rune::Waker;
+
+use crate::catalog::{self, Entry};
+
+/// The session list is re-read when the history changes on disk, at most
+/// this often while it keeps changing (an agent writing every second).
+const CATALOG_MIN_INTERVAL: Duration = Duration::from_secs(3);
+/// And at least this often, in case a change was not reported.
+const CATALOG_FALLBACK: Duration = Duration::from_secs(60);
+/// How often the open Transcript checks for new lines. Bursts of appends
+/// within one interval arrive as one update, so a busy agent re-lays the
+/// transcript at most this often.
+const TAIL_INTERVAL: Duration = Duration::from_millis(250);
+/// How often the search index catches up with the history.
+const INDEX_INTERVAL: Duration = Duration::from_secs(60);
+
+pub enum Message {
+    Catalog {
+        scope: SessionScope,
+        entries: Vec<Entry>,
+    },
+    Transcript {
+        generation: u64,
+        transcript: Arc<Transcript>,
+        change: TailChange,
+    },
+    TranscriptFailed {
+        generation: u64,
+        error: String,
+    },
+    Child {
+        call: String,
+        transcript: Result<Arc<Transcript>, String>,
+    },
+    IndexProgress(IndexProgress),
+    IndexReady(Result<SyncStats, String>),
+    SearchResults {
+        query: String,
+        hits: Vec<SearchHit>,
+    },
+    ActionDone(ActionOutcome),
+}
+
+#[derive(Debug, Clone)]
+pub struct ActionOutcome {
+    pub message: String,
+    pub detail: Option<String>,
+    pub failed: bool,
+    /// Session to select once the list has the result.
+    pub select: Option<crate::catalog::SessionKey>,
+    /// Whether the session list should be re-read now.
+    pub refresh: bool,
+}
+
+#[derive(Clone)]
+pub struct Outbox {
+    tx: Sender<Message>,
+    waker: Arc<OnceLock<Waker>>,
+}
+
+impl Outbox {
+    pub fn send(&self, message: Message) -> bool {
+        let sent = self.tx.send(message).is_ok();
+        if let Some(wake) = self.waker.get() {
+            wake();
+        }
+        sent
+    }
+}
+
+enum CatalogEvent {
+    Scope(SessionScope),
+    Changed,
+}
+
+pub struct Workers {
+    pub history: Arc<AgentHistory>,
+    outbox: Outbox,
+    pub inbox: Receiver<Message>,
+    waker: Arc<OnceLock<Waker>>,
+    catalog: Sender<CatalogEvent>,
+    _watcher: Option<notify::RecommendedWatcher>,
+    tail_generation: Arc<AtomicU64>,
+    search: Option<Sender<String>>,
+    rebuild: Option<Sender<()>>,
+    index: Arc<Mutex<Option<Arc<SearchIndex>>>>,
+}
+
+impl Workers {
+    pub fn start(
+        history: Arc<AgentHistory>,
+        roots: &HistoryRoots,
+        scope: SessionScope,
+        background: bool,
+    ) -> Self {
+        let (tx, inbox) = mpsc::channel();
+        let waker = Arc::new(OnceLock::new());
+        let outbox = Outbox {
+            tx,
+            waker: waker.clone(),
+        };
+        let (catalog, catalog_requests) = mpsc::channel();
+        let mut workers = Self {
+            history,
+            outbox,
+            inbox,
+            waker,
+            catalog: catalog.clone(),
+            _watcher: if background {
+                watch(roots, catalog)
+            } else {
+                None
+            },
+            tail_generation: Arc::new(AtomicU64::new(0)),
+            search: None,
+            rebuild: None,
+            index: Arc::new(Mutex::new(None)),
+        };
+        if background {
+            workers.spawn_catalog(scope, catalog_requests);
+            workers.spawn_index();
+            workers.spawn_search();
+        }
+        workers
+    }
+
+    pub fn set_waker(&self, waker: Waker) {
+        let _ = self.waker.set(waker);
+    }
+
+    pub fn outbox(&self) -> Outbox {
+        self.outbox.clone()
+    }
+
+    /// Re-reads the session list for `scope` now.
+    pub fn refresh_catalog(&self, scope: SessionScope) {
+        let _ = self.catalog.send(CatalogEvent::Scope(scope));
+    }
+
+    fn spawn_catalog(&self, initial: SessionScope, events: Receiver<CatalogEvent>) {
+        let history = self.history.clone();
+        let outbox = self.outbox();
+        thread::Builder::new()
+            .name("catalog".into())
+            .spawn(move || {
+                let resolver = ProjectResolver::new();
+                let mut previews = catalog::PreviewCache::default();
+                let mut scope = initial;
+                let mut changed_since: Option<Instant> = None;
+                loop {
+                    let loaded_at = Instant::now();
+                    let entries = catalog::load(&history, &resolver, &mut previews, scope);
+                    if !outbox.send(Message::Catalog { scope, entries }) {
+                        return;
+                    }
+                    changed_since = changed_since.filter(|at| *at > loaded_at);
+                    loop {
+                        let wait = match changed_since {
+                            Some(_) => CATALOG_MIN_INTERVAL.saturating_sub(loaded_at.elapsed()),
+                            None => CATALOG_FALLBACK,
+                        };
+                        match events.recv_timeout(wait) {
+                            Ok(CatalogEvent::Scope(next)) => {
+                                scope = next;
+                                break;
+                            }
+                            Ok(CatalogEvent::Changed) => {
+                                changed_since.get_or_insert_with(Instant::now);
+                            }
+                            Err(RecvTimeoutError::Timeout) => break,
+                            Err(RecvTimeoutError::Disconnected) => return,
+                        }
+                    }
+                }
+            })
+            .expect("spawn catalog worker");
+    }
+
+    /// Drops the search index and builds it again from the whole history.
+    pub fn rebuild_index(&self) {
+        if let Some(rebuild) = &self.rebuild {
+            let _ = rebuild.send(());
+        }
+    }
+
+    fn spawn_index(&mut self) {
+        let (rebuild, rebuilds) = mpsc::channel::<()>();
+        self.rebuild = Some(rebuild);
+        let history = self.history.clone();
+        let outbox = self.outbox();
+        let shared = self.index.clone();
+        thread::Builder::new()
+            .name("search-index".into())
+            .spawn(move || {
+                let index = match SearchIndex::open_for(&history) {
+                    Ok(index) => Arc::new(index),
+                    Err(error) => {
+                        outbox.send(Message::IndexReady(Err(error.to_string())));
+                        return;
+                    }
+                };
+                *shared.lock().unwrap() = Some(index.clone());
+                loop {
+                    let mut sessions = history.list_sessions(None);
+                    sessions.extend(history.list_archived_sessions(None));
+                    let mut last_progress = Instant::now();
+                    let result = index.sync(&history, &sessions, |progress| {
+                        if last_progress.elapsed() > Duration::from_millis(200) {
+                            last_progress = Instant::now();
+                            outbox.send(Message::IndexProgress(progress));
+                        }
+                    });
+                    if !outbox.send(Message::IndexReady(result.map_err(|e| e.to_string()))) {
+                        return;
+                    }
+                    match rebuilds.recv_timeout(INDEX_INTERVAL) {
+                        Ok(()) => {
+                            if let Err(error) = index.clear() {
+                                outbox.send(Message::IndexReady(Err(error.to_string())));
+                            }
+                        }
+                        Err(RecvTimeoutError::Timeout) => {}
+                        Err(RecvTimeoutError::Disconnected) => return,
+                    }
+                }
+            })
+            .expect("spawn index worker");
+    }
+
+    fn spawn_search(&mut self) {
+        let (tx, queries) = mpsc::channel::<String>();
+        self.search = Some(tx);
+        let outbox = self.outbox();
+        let shared = self.index.clone();
+        thread::Builder::new()
+            .name("search".into())
+            .spawn(move || {
+                while let Ok(mut query) = queries.recv() {
+                    while let Ok(newer) = queries.try_recv() {
+                        query = newer;
+                    }
+                    let index = shared.lock().unwrap().clone();
+                    let hits = match index {
+                        Some(index) => index.search(&query, 50).unwrap_or_default(),
+                        None => Vec::new(),
+                    };
+                    if !outbox.send(Message::SearchResults { query, hits }) {
+                        return;
+                    }
+                }
+            })
+            .expect("spawn search worker");
+    }
+
+    pub fn search(&self, query: &str) {
+        if let Some(search) = &self.search {
+            let _ = search.send(query.to_string());
+        }
+    }
+
+    /// Follows `locator` until another Session is opened. Returns the
+    /// generation its messages carry.
+    pub fn open(&self, locator: SessionLocator) -> u64 {
+        let generation = self.tail_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let current = self.tail_generation.clone();
+        let history = self.history.clone();
+        let outbox = self.outbox();
+        thread::Builder::new()
+            .name("tail".into())
+            .spawn(move || {
+                let mut tail = match history.tail(&locator) {
+                    Ok(tail) => tail,
+                    Err(error) => {
+                        outbox.send(Message::TranscriptFailed {
+                            generation,
+                            error: error.to_string(),
+                        });
+                        return;
+                    }
+                };
+                outbox.send(Message::Transcript {
+                    generation,
+                    transcript: Arc::new(tail.transcript().clone()),
+                    change: TailChange::Reloaded,
+                });
+                while current.load(Ordering::SeqCst) == generation {
+                    thread::sleep(TAIL_INTERVAL);
+                    if current.load(Ordering::SeqCst) != generation {
+                        return;
+                    }
+                    match tail.poll(&history) {
+                        Ok(TailChange::Unchanged) => {}
+                        Ok(change) => {
+                            let transcript = Arc::new(tail.transcript().clone());
+                            if !outbox.send(Message::Transcript {
+                                generation,
+                                transcript,
+                                change,
+                            }) {
+                                return;
+                            }
+                        }
+                        Err(error) => {
+                            outbox.send(Message::TranscriptFailed {
+                                generation,
+                                error: error.to_string(),
+                            });
+                            return;
+                        }
+                    }
+                }
+            })
+            .expect("spawn tail worker");
+        generation
+    }
+
+    pub fn close(&self) {
+        self.tail_generation.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn load_child(&self, call: String, locator: SessionLocator) {
+        let history = self.history.clone();
+        let outbox = self.outbox();
+        thread::spawn(move || {
+            let transcript = history
+                .get_transcript_for(&locator)
+                .map(Arc::new)
+                .map_err(|error| error.to_string());
+            outbox.send(Message::Child { call, transcript });
+        });
+    }
+
+    pub fn run(&self, work: impl FnOnce(&AgentHistory) -> ActionOutcome + Send + 'static) {
+        let history = self.history.clone();
+        let outbox = self.outbox();
+        thread::spawn(move || {
+            let outcome = work(&history);
+            outbox.send(Message::ActionDone(outcome));
+        });
+    }
+}
+
+/// Reports changes under the history's roots to the catalog worker.
+fn watch(
+    roots: &HistoryRoots,
+    catalog: Sender<CatalogEvent>,
+) -> Option<notify::RecommendedWatcher> {
+    use notify::{RecursiveMode, Watcher};
+    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        if event.is_ok_and(|event| !event.kind.is_access()) {
+            let _ = catalog.send(CatalogEvent::Changed);
+        }
+    })
+    .ok()?;
+    let directories = [
+        roots.claude_projects.clone(),
+        roots.codex_home.clone(),
+        roots.factory_home.clone(),
+        roots
+            .opencode_db
+            .parent()
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_default(),
+    ];
+    for directory in directories.iter().filter(|dir| dir.is_dir()) {
+        let _ = watcher.watch(directory, RecursiveMode::Recursive);
+    }
+    Some(watcher)
+}

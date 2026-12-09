@@ -1,0 +1,210 @@
+//! The sidebar: search, view controls, the Session list (By Project or By
+//! Date) and the Archived / Settings entries.
+
+use std::borrow::Cow;
+
+use agent_history_lib::{Harness, SessionScope};
+use rune::{col, icon, row, text, Cursor, El, PopupMenu, Tx};
+use rune_kit::shell::{RowStatus, Sidebar, SidebarHeader, SidebarRow};
+use rune_kit::{Kit, SegmentedControl};
+use rune_theme_opencode::icons;
+
+use crate::catalog::{relative_time, SidebarItem, SidebarMode};
+use crate::state::App;
+use crate::view::harness_mark;
+
+const ROW_HEIGHT: f32 = 46.0;
+
+pub fn view(s: &App, k: &'static Kit) -> El {
+    let items = s.items();
+    let archive = s.scope == SessionScope::Archive;
+    let search = SidebarRow::new("Search sessions")
+        .icon(&icons::MAGNIFYING_GLASS)
+        .detail("⌘K")
+        .height(32.0)
+        .on_select(|s: &mut App, _| s.open_palette())
+        .build(k)
+        .key("sidebar-search");
+    let mode = SegmentedControl::new(
+        &["Projects", "Recent"],
+        Some(usize::from(s.mode == SidebarMode::ByDate)),
+    )
+    .label("Group sessions")
+    .on_pick(|s: &mut App, i, _| {
+        s.set_mode(if i == 1 {
+            SidebarMode::ByDate
+        } else {
+            SidebarMode::ByProject
+        })
+    })
+    .build(k)
+    .key("sidebar-mode")
+    .grow(1.0);
+    let filter_label = s.filter.map(Harness::label).unwrap_or("All");
+    let filter = row()
+        .key("harness-filter")
+        .h(28.0)
+        .px(8.0)
+        .gap(4.0)
+        .center_y()
+        .radius(k.radius.md)
+        .hover_fill(k.c.surface_hover)
+        .cursor(Cursor::Pointer)
+        .role("button")
+        .label("Filter by harness")
+        .on_press(open_filter_menu)
+        .child(
+            text(filter_label)
+                .font(k.ty.small_medium)
+                .color(k.c.text_muted),
+        )
+        .child(
+            icon(&icons::CHEVRON_RIGHT, 10.0)
+                .color(k.c.icon_faint)
+                .rotate(90.0),
+        );
+    let controls = row().w_full().gap(6.0).center_y().child(mode).child(filter);
+    let scope_row = if archive {
+        SidebarRow::new("Back to sessions").icon(&icons::CHEVRON_LEFT)
+    } else {
+        SidebarRow::new("Archived").icon(&icons::ARCHIVE)
+    };
+    let scope_row = scope_row
+        .height(32.0)
+        .on_select(move |s: &mut App, _| {
+            s.set_scope(if archive {
+                SessionScope::Live
+            } else {
+                SessionScope::Archive
+            })
+        })
+        .build(k)
+        .key("sidebar-scope");
+    let settings = SidebarRow::new("Settings")
+        .icon(&icons::SETTINGS_GEAR)
+        .detail("⌘,")
+        .height(32.0)
+        .on_select(|s: &mut App, _| s.open_settings())
+        .build(k)
+        .key("sidebar-settings");
+
+    let mut sidebar = Sidebar::new()
+        .label(if archive {
+            "Archived sessions"
+        } else {
+            "Sessions"
+        })
+        .inset(0.0)
+        .header_gap(6.0)
+        .header_padding(0.0, 10.0)
+        .row_gap(2.0)
+        .header(search)
+        .header(controls)
+        .footer(scope_row)
+        .footer(settings);
+    if archive {
+        sidebar = sidebar.header(
+            text("Archived sessions")
+                .font(k.ty.small_medium)
+                .color(k.c.text_faint)
+                .pt(4.0)
+                .key("archive-title"),
+        );
+    }
+    let body = if items.is_empty() {
+        let message = if !s.catalog.is_loaded() {
+            "Loading…"
+        } else if archive {
+            "No archived sessions"
+        } else {
+            "No sessions"
+        };
+        sidebar
+            .body(
+                col()
+                    .pt(24.0)
+                    .items_center()
+                    .child(text(message).font(k.ty.ui).color(k.c.text_faint)),
+            )
+            .build(k)
+    } else {
+        let count = items.len();
+        sidebar
+            .row_height(ROW_HEIGHT)
+            .virtual_rows(
+                count,
+                |s: &App, i| Cow::Owned(s.items().get(i).map(SidebarItem::key).unwrap_or_default()),
+                move |s: &App, i| item_row(s, i, k),
+            )
+            .build(k)
+    };
+    body.on_hover_change(|s: &mut App, inside, tx: &mut Tx| s.hover_sidebar(inside, tx.t()))
+}
+
+fn item_row(s: &App, i: usize, k: &'static Kit) -> El {
+    match s.items().get(i) {
+        Some(SidebarItem::Group {
+            key,
+            title,
+            count,
+            collapsed,
+        }) => {
+            let group = key.clone();
+            SidebarHeader::new(title.clone())
+                .count(*count)
+                .collapsed(*collapsed)
+                .on_toggle(move |s: &mut App, _| s.toggle_group(&group))
+                .build(k)
+        }
+        Some(SidebarItem::Session(key)) => {
+            let Some(entry) = s.catalog.get(key) else {
+                return rune::el();
+            };
+            let now = s.now_ms();
+            let subtitle = match s.mode {
+                SidebarMode::ByProject => entry
+                    .meta
+                    .git_branch
+                    .clone()
+                    .unwrap_or_else(|| entry.meta.harness.label().to_string()),
+                SidebarMode::ByDate => entry.project.name(),
+            };
+            let select_key = key.clone();
+            let menu_key = key.clone();
+            let mut row = SidebarRow::new(entry.title.clone())
+                .height(ROW_HEIGHT)
+                .avatar(harness_mark(entry.meta.harness, 16.0, k))
+                .subtitle(subtitle)
+                .detail(relative_time(entry.activity_ms, now))
+                .selected(s.selected.as_ref() == Some(key))
+                .on_select(move |s: &mut App, tx| {
+                    s.touch_sidebar(tx.t());
+                    s.select(select_key.clone());
+                });
+            if entry.is_live(now) {
+                row = row.status(RowStatus::Busy);
+            }
+            row.build(k)
+                .on_secondary_press(move |s: &mut App, press, tx: &mut Tx| {
+                    crate::actions::open_session_menu(s, &menu_key, press.into(), tx);
+                })
+        }
+        None => rune::el(),
+    }
+}
+
+fn open_filter_menu(s: &mut App, tx: &mut Tx) {
+    let selected = s.filter.map(Harness::badge).unwrap_or("all").to_string();
+    let options = std::iter::once(("all".to_string(), "All harnesses".to_string())).chain(
+        Harness::all()
+            .iter()
+            .map(|h| (h.badge().to_string(), h.label().to_string())),
+    );
+    let menu = PopupMenu::picker(options, &selected);
+    tx.popup_menu(menu, "harness-filter", |s: &mut App, picked, _| {
+        if let Some(picked) = picked {
+            let filter = Harness::all().iter().copied().find(|h| h.badge() == picked);
+            s.set_filter(filter);
+        }
+    });
+}

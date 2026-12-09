@@ -1,0 +1,835 @@
+//! The window's state and everything that changes it.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use agent_history_lib::{
+    AgentHistory, ConversationMeta, Harness, HistoryRoots, IndexProgress, Part, ProjectResolver,
+    SearchHit, SessionOperation, SessionScope, Settings, TailChange, Transcript,
+};
+use rune::TextEdit;
+use rune_kit::shell::PaneState;
+use serde_json::{json, Map, Value};
+
+use crate::blocks::{self, Block, BlockKind};
+use crate::catalog::{self, Catalog, Entry, SessionKey, SidebarItem, SidebarMode};
+use crate::workers::{ActionOutcome, Message, Workers};
+
+/// The sidebar re-sorts only after this long without pointer or keys on it.
+pub const SIDEBAR_IDLE_SECONDS: f64 = 2.0;
+const TOAST_SECONDS: f64 = 4.0;
+/// Diffs up to this many changed lines start expanded.
+const OPEN_DIFF_LINES: usize = 40;
+const SETTINGS_SECTION: &str = "desktop";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Theme {
+    System,
+    Light,
+    Dark,
+}
+
+impl Theme {
+    pub const ALL: [Theme; 3] = [Theme::System, Theme::Light, Theme::Dark];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::System => "System",
+            Self::Light => "Light",
+            Self::Dark => "Dark",
+        }
+    }
+
+    fn setting(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+
+    fn from_setting(value: &str) -> Self {
+        match value {
+            "light" => Self::Light,
+            "dark" => Self::Dark,
+            _ => Self::System,
+        }
+    }
+
+    pub fn is_dark(self, system_dark: bool) -> bool {
+        match self {
+            Self::System => system_dark,
+            Self::Light => false,
+            Self::Dark => true,
+        }
+    }
+}
+
+pub enum ChildState {
+    Loading,
+    Loaded(Arc<Transcript>),
+    Failed(String),
+}
+
+pub struct OpenSession {
+    pub key: SessionKey,
+    pub meta: ConversationMeta,
+    pub generation: u64,
+    pub transcript: Option<Arc<Transcript>>,
+    pub blocks: Vec<Block>,
+    pub error: Option<String>,
+    /// Blocks whose open/closed state differs from their default.
+    pub toggled: HashSet<String>,
+    pub children: HashMap<String, ChildState>,
+}
+
+impl OpenSession {
+    pub fn is_expanded(&self, block: &Block) -> bool {
+        let default = match (&block.kind, &self.transcript) {
+            (BlockKind::Edit(index), Some(transcript)) => transcript.turns[block.turn].parts
+                [*index]
+                .as_tool_call()
+                .is_some_and(|call| {
+                    let (added, removed) = call.diff_stats();
+                    added + removed <= OPEN_DIFF_LINES
+                }),
+            _ => false,
+        };
+        default != self.toggled.contains(&block.key)
+    }
+
+    pub fn part(&self, block: &Block, index: usize) -> Option<&Part> {
+        self.transcript
+            .as_ref()?
+            .turns
+            .get(block.turn)?
+            .parts
+            .get(index)
+    }
+}
+
+pub struct PaletteHit {
+    pub key: SessionKey,
+    pub snippet: Option<(String, Vec<std::ops::Range<usize>>)>,
+}
+
+pub struct Palette {
+    pub edit: TextEdit,
+    pub hits: Vec<PaletteHit>,
+    pub selected: usize,
+    /// The query the shown index hits answer.
+    pub answered: String,
+}
+
+pub struct Find {
+    pub edit: TextEdit,
+    pub matches: Vec<String>,
+    pub current: usize,
+}
+
+pub enum Dialog {
+    Rename { key: SessionKey, edit: TextEdit },
+    Repath { key: SessionKey, edit: TextEdit },
+    Settings(SettingsForm),
+}
+
+pub struct SettingsForm {
+    pub commands: Vec<(Harness, TextEdit)>,
+}
+
+pub struct Toast {
+    pub id: u64,
+    pub title: String,
+    pub detail: Option<String>,
+    pub failed: bool,
+    pub until: f64,
+}
+
+pub enum IndexStatus {
+    Starting,
+    Building(IndexProgress),
+    Ready,
+    Failed(String),
+}
+
+pub struct App {
+    pub workers: Workers,
+    pub roots: HistoryRoots,
+    pub settings: Settings,
+    pub demo: Option<tempfile::TempDir>,
+    /// Fixed "now" for demo snapshots; real time otherwise.
+    pub fixed_now_ms: Option<i64>,
+
+    pub scope: SessionScope,
+    pub catalog: Catalog,
+    pub mode: SidebarMode,
+    pub filter: Option<Harness>,
+    pub collapsed: HashSet<String>,
+    pub sidebar: PaneState,
+    pub sidebar_busy_until: f64,
+    pub sidebar_hovered: bool,
+    pub clock: f64,
+    items: Vec<SidebarItem>,
+
+    pub selected: Option<SessionKey>,
+    pub open: Option<OpenSession>,
+    pub palette: Option<Palette>,
+    pub find: Option<Find>,
+    pub dialog: Option<Dialog>,
+    pub toasts: Vec<Toast>,
+    next_toast: u64,
+    pub theme: Theme,
+    pub index: IndexStatus,
+    /// Session to select once a refreshed list contains it.
+    pending_select: Option<SessionKey>,
+}
+
+impl App {
+    pub fn new(
+        roots: HistoryRoots,
+        demo: Option<tempfile::TempDir>,
+        fixed_now_ms: Option<i64>,
+        background: bool,
+    ) -> Self {
+        let settings = match &demo {
+            Some(dir) => Settings::at(dir.path().join("config.json")),
+            None => Settings::discover(),
+        };
+        let section = settings.section(SETTINGS_SECTION);
+        let text = |name: &str| {
+            section
+                .get(name)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        };
+        let filter = Harness::all()
+            .iter()
+            .copied()
+            .find(|h| h.badge() == text("harness_filter"));
+        let history = Arc::new(AgentHistory::with_roots(roots.clone()));
+        let scope = SessionScope::Live;
+        Self {
+            workers: Workers::start(history, &roots, scope, background),
+            roots,
+            settings,
+            demo,
+            fixed_now_ms,
+            scope,
+            catalog: Catalog::default(),
+            mode: SidebarMode::from_setting(&text("sidebar_mode")),
+            filter,
+            collapsed: HashSet::new(),
+            sidebar: PaneState::new(300.0).range(220.0, 520.0),
+            sidebar_busy_until: 0.0,
+            sidebar_hovered: false,
+            clock: 0.0,
+            items: Vec::new(),
+            selected: None,
+            open: None,
+            palette: None,
+            find: None,
+            dialog: None,
+            toasts: Vec::new(),
+            next_toast: 0,
+            theme: Theme::from_setting(&text("theme")),
+            index: IndexStatus::Starting,
+            pending_select: None,
+        }
+    }
+
+    pub fn history(&self) -> &AgentHistory {
+        &self.workers.history
+    }
+
+    pub fn now_ms(&self) -> i64 {
+        self.fixed_now_ms
+            .unwrap_or_else(|| chrono::Utc::now().timestamp_millis())
+    }
+
+    /// Loads the list and opens the newest Session on this thread, for
+    /// deterministic demo snapshots.
+    pub fn load_now(&mut self) {
+        let entries = catalog::load(
+            self.history(),
+            &ProjectResolver::new(),
+            &mut catalog::PreviewCache::default(),
+            self.scope,
+        );
+        self.catalog.merge(entries);
+        self.rebuild_items();
+        if let Some(first) = self.first_visible() {
+            self.select(first);
+            let history = self.workers.history.clone();
+            if let Some(open) = &mut self.open {
+                match history.get_transcript_for(&open.meta.locator()) {
+                    Ok(transcript) => {
+                        open.blocks = blocks::blocks(&transcript);
+                        open.transcript = Some(Arc::new(transcript));
+                    }
+                    Err(error) => open.error = Some(error.to_string()),
+                }
+            }
+        }
+    }
+
+    // ----- background results -----
+
+    /// Applies everything the workers sent. Returns whether state changed.
+    pub fn drain(&mut self) -> bool {
+        let mut changed = false;
+        while let Ok(message) = self.workers.inbox.try_recv() {
+            changed |= self.apply(message);
+        }
+        changed
+    }
+
+    fn apply(&mut self, message: Message) -> bool {
+        match message {
+            Message::Catalog { scope, entries } => {
+                if scope != self.scope {
+                    return false;
+                }
+                let first_load = !self.catalog.is_loaded();
+                let changed = self.catalog.merge(entries);
+                if first_load || !self.sidebar_is_busy() {
+                    self.catalog.resort();
+                }
+                if changed || first_load {
+                    self.rebuild_items();
+                }
+                self.refresh_open_meta();
+                if let Some(key) = self.pending_select.take() {
+                    if self.catalog.get(&key).is_some() {
+                        self.select(key);
+                    } else {
+                        self.pending_select = Some(key);
+                    }
+                } else if self.selected.is_none() {
+                    if let Some(first) = self.first_visible() {
+                        self.select(first);
+                    }
+                }
+                changed || first_load
+            }
+            Message::Transcript {
+                generation,
+                transcript,
+                change,
+            } => {
+                let Some(open) = self
+                    .open
+                    .as_mut()
+                    .filter(|open| open.generation == generation)
+                else {
+                    return false;
+                };
+                if change == TailChange::Unchanged {
+                    return false;
+                }
+                open.blocks = blocks::blocks(&transcript);
+                open.transcript = Some(transcript);
+                open.error = None;
+                self.refresh_find();
+                true
+            }
+            Message::TranscriptFailed { generation, error } => {
+                match self
+                    .open
+                    .as_mut()
+                    .filter(|open| open.generation == generation)
+                {
+                    Some(open) => {
+                        open.error = Some(error);
+                        true
+                    }
+                    None => false,
+                }
+            }
+            Message::Child { call, transcript } => {
+                let Some(open) = &mut self.open else {
+                    return false;
+                };
+                let state = match transcript {
+                    Ok(transcript) => ChildState::Loaded(transcript),
+                    Err(error) => ChildState::Failed(error),
+                };
+                open.children.insert(call, state);
+                true
+            }
+            Message::IndexProgress(progress) => {
+                self.index = IndexStatus::Building(progress);
+                true
+            }
+            Message::IndexReady(result) => {
+                self.index = match result {
+                    Ok(_) => IndexStatus::Ready,
+                    Err(error) => IndexStatus::Failed(error),
+                };
+                if let Some(palette) = &self.palette {
+                    let query = palette.edit.text.clone();
+                    self.workers.search(&query);
+                }
+                true
+            }
+            Message::SearchResults { query, hits } => self.apply_search_results(query, hits),
+            Message::ActionDone(outcome) => {
+                self.toast(&outcome.message, outcome.detail.clone(), outcome.failed);
+                if outcome.refresh {
+                    self.workers.refresh_catalog(self.scope);
+                }
+                if let Some(key) = outcome.select {
+                    self.pending_select = Some(key);
+                }
+                true
+            }
+        }
+    }
+
+    fn refresh_open_meta(&mut self) {
+        let Some(open) = &mut self.open else { return };
+        if let Some(entry) = self.catalog.get(&open.key) {
+            open.meta = entry.meta.clone();
+        }
+    }
+
+    // ----- sidebar -----
+
+    pub fn items(&self) -> &[SidebarItem] {
+        &self.items
+    }
+
+    pub fn rebuild_items(&mut self) {
+        self.items = self
+            .catalog
+            .items(self.mode, self.filter, &self.collapsed, self.now_ms());
+    }
+
+    fn first_visible(&self) -> Option<SessionKey> {
+        Catalog::neighbour(self.items(), None, true)
+    }
+
+    pub fn sidebar_is_busy(&self) -> bool {
+        self.sidebar_hovered || self.clock < self.sidebar_busy_until
+    }
+
+    pub fn hover_sidebar(&mut self, inside: bool, clock: f64) {
+        self.sidebar_hovered = inside;
+        self.touch_sidebar(clock);
+    }
+
+    pub fn touch_sidebar(&mut self, clock: f64) {
+        self.clock = clock;
+        self.sidebar_busy_until = clock + SIDEBAR_IDLE_SECONDS;
+    }
+
+    /// Re-sorts the sidebar if it has been idle long enough. Returns whether rows moved.
+    pub fn tick(&mut self, clock: f64) -> bool {
+        self.clock = clock;
+        let mut changed = false;
+        if !self.sidebar_is_busy() && self.catalog.needs_resort() {
+            self.catalog.resort();
+            self.rebuild_items();
+            changed = true;
+        }
+        let before = self.toasts.len();
+        self.toasts.retain(|toast| toast.until > clock);
+        changed | (self.toasts.len() != before)
+    }
+
+    pub fn set_mode(&mut self, mode: SidebarMode) {
+        self.mode = mode;
+        self.rebuild_items();
+        self.save_view_settings();
+    }
+
+    pub fn set_filter(&mut self, filter: Option<Harness>) {
+        self.filter = filter;
+        self.rebuild_items();
+        self.save_view_settings();
+    }
+
+    pub fn set_scope(&mut self, scope: SessionScope) {
+        if self.scope == scope {
+            return;
+        }
+        self.scope = scope;
+        self.catalog = Catalog::default();
+        self.items.clear();
+        self.selected = None;
+        self.open = None;
+        self.workers.close();
+        self.workers.refresh_catalog(scope);
+    }
+
+    pub fn toggle_group(&mut self, key: &str) {
+        if !self.collapsed.remove(key) {
+            self.collapsed.insert(key.to_string());
+        }
+        self.rebuild_items();
+    }
+
+    pub fn select(&mut self, key: SessionKey) {
+        if self.selected.as_ref() == Some(&key) && self.open.is_some() {
+            return;
+        }
+        let Some(entry) = self.catalog.get(&key) else {
+            return;
+        };
+        let meta = entry.meta.clone();
+        let generation = self.workers.open(meta.locator());
+        self.find = None;
+        self.open = Some(OpenSession {
+            key: key.clone(),
+            meta,
+            generation,
+            transcript: None,
+            blocks: Vec::new(),
+            error: None,
+            toggled: HashSet::new(),
+            children: HashMap::new(),
+        });
+        self.selected = Some(key);
+    }
+
+    pub fn select_neighbour(&mut self, forward: bool) -> Option<SessionKey> {
+        let next = Catalog::neighbour(self.items(), self.selected.as_ref(), forward)?;
+        self.select(next.clone());
+        Some(next)
+    }
+
+    pub fn selected_entry(&self) -> Option<&Entry> {
+        self.catalog.get(self.selected.as_ref()?)
+    }
+
+    // ----- transcript -----
+
+    pub fn toggle_block(&mut self, key: &str) {
+        let Some(open) = &mut self.open else { return };
+        if !open.toggled.remove(key) {
+            open.toggled.insert(key.to_string());
+        }
+    }
+
+    /// Opens or closes a sub-agent row, loading its Child Session the first time.
+    pub fn toggle_child(&mut self, block_key: &str, turn: usize, part: usize) {
+        self.toggle_block(block_key);
+        let history = self.workers.history.clone();
+        let Some(open) = &mut self.open else { return };
+        let Some(call) = open
+            .transcript
+            .as_ref()
+            .and_then(|t| t.turns.get(turn))
+            .and_then(|turn| turn.parts.get(part))
+            .and_then(Part::as_tool_call)
+        else {
+            return;
+        };
+        if open.children.contains_key(&call.key) {
+            return;
+        }
+        let Some(child) = &call.child else { return };
+        match history.child_locator(&open.meta, child) {
+            Some(locator) => {
+                open.children.insert(call.key.clone(), ChildState::Loading);
+                self.workers.load_child(call.key.clone(), locator);
+            }
+            None => {
+                open.children.insert(
+                    call.key.clone(),
+                    ChildState::Failed("The sub-agent's transcript was not found".into()),
+                );
+            }
+        }
+    }
+
+    // ----- find in transcript -----
+
+    pub fn open_find(&mut self) {
+        if self.find.is_none() {
+            let mut edit = TextEdit::new("");
+            edit.focused = true;
+            self.find = Some(Find {
+                edit,
+                matches: Vec::new(),
+                current: 0,
+            });
+        }
+    }
+
+    pub fn refresh_find(&mut self) {
+        let (Some(find), Some(open)) = (&mut self.find, &self.open) else {
+            return;
+        };
+        let query = find.edit.text.trim().to_lowercase();
+        find.matches = if query.is_empty() {
+            Vec::new()
+        } else {
+            open.blocks
+                .iter()
+                .filter(|block| block_text(open, block).to_lowercase().contains(&query))
+                .map(|block| block.key.clone())
+                .collect()
+        };
+        find.current = find.current.min(find.matches.len().saturating_sub(1));
+    }
+
+    pub fn step_find(&mut self, forward: bool) -> Option<String> {
+        let find = self.find.as_mut()?;
+        if find.matches.is_empty() {
+            return None;
+        }
+        let len = find.matches.len();
+        find.current = if forward {
+            (find.current + 1) % len
+        } else {
+            (find.current + len - 1) % len
+        };
+        Some(find.matches[find.current].clone())
+    }
+
+    pub fn current_find_match(&self) -> Option<&str> {
+        let find = self.find.as_ref()?;
+        find.matches.get(find.current).map(String::as_str)
+    }
+
+    // ----- search palette -----
+
+    pub fn open_palette(&mut self) {
+        let mut edit = TextEdit::new("");
+        edit.focused = true;
+        self.palette = Some(Palette {
+            edit,
+            hits: Vec::new(),
+            selected: 0,
+            answered: String::new(),
+        });
+        self.update_palette();
+    }
+
+    pub fn update_palette(&mut self) {
+        let Some(palette) = &self.palette else { return };
+        let query = palette.edit.text.trim().to_string();
+        let title_hits = self.title_hits(&query);
+        if let Some(palette) = &mut self.palette {
+            palette.hits = title_hits;
+            palette.selected = 0;
+        }
+        if query.chars().count() >= 3 {
+            self.workers.search(&query);
+        }
+    }
+
+    fn title_hits(&self, query: &str) -> Vec<PaletteHit> {
+        let needle = query.to_lowercase();
+        self.catalog
+            .entries()
+            .filter(|entry| self.filter.is_none_or(|h| entry.meta.harness == h))
+            .filter(|entry| {
+                needle.is_empty()
+                    || entry.title.to_lowercase().contains(&needle)
+                    || entry.project.name().to_lowercase().contains(&needle)
+            })
+            .take(if needle.is_empty() { 12 } else { 50 })
+            .map(|entry| PaletteHit {
+                key: entry.key(),
+                snippet: None,
+            })
+            .collect()
+    }
+
+    pub fn apply_search_results(&mut self, query: String, hits: Vec<SearchHit>) -> bool {
+        let Some(palette) = &self.palette else {
+            return false;
+        };
+        if palette.edit.text.trim() != query {
+            return false;
+        }
+        let mut seen: HashSet<SessionKey> =
+            palette.hits.iter().map(|hit| hit.key.clone()).collect();
+        let content_hits: Vec<PaletteHit> = hits
+            .into_iter()
+            .filter_map(|hit| {
+                let entry = self.catalog.find_id(hit.harness, &hit.id)?;
+                let key = entry.key();
+                seen.insert(key.clone()).then_some(PaletteHit {
+                    key,
+                    snippet: Some((hit.snippet, hit.matches)),
+                })
+            })
+            .collect();
+        let palette = self.palette.as_mut().expect("checked above");
+        palette.hits.extend(content_hits);
+        palette.answered = query;
+        true
+    }
+
+    pub fn pick_palette(&mut self, index: usize) -> Option<SessionKey> {
+        let palette = self.palette.take()?;
+        let key = palette.hits.into_iter().nth(index)?.key;
+        if self.filter.is_some_and(|h| h != key.harness) {
+            self.filter = None;
+        }
+        self.collapsed
+            .remove(&self.catalog.get(&key).map(group_key_of).unwrap_or_default());
+        self.rebuild_items();
+        self.select(key.clone());
+        Some(key)
+    }
+
+    // ----- toasts -----
+
+    pub fn toast(&mut self, title: &str, detail: Option<String>, failed: bool) {
+        self.next_toast += 1;
+        self.toasts.push(Toast {
+            id: self.next_toast,
+            title: title.to_string(),
+            detail,
+            failed,
+            until: self.clock + TOAST_SECONDS,
+        });
+    }
+
+    // ----- settings -----
+
+    pub fn set_theme(&mut self, theme: Theme) {
+        self.theme = theme;
+        self.save_view_settings();
+    }
+
+    fn save_view_settings(&mut self) {
+        let mode = self.mode.setting();
+        let filter = self.filter.map(Harness::badge).unwrap_or("all");
+        let theme = self.theme.setting();
+        let result =
+            self.settings
+                .update_section(SETTINGS_SECTION, |section: &mut Map<String, Value>| {
+                    section.insert("sidebar_mode".into(), json!(mode));
+                    section.insert("harness_filter".into(), json!(filter));
+                    section.insert("theme".into(), json!(theme));
+                });
+        if let Err(error) = result {
+            self.toast("Couldn't save settings", Some(error.to_string()), true);
+        }
+    }
+
+    pub fn open_settings(&mut self) {
+        let commands = Harness::all()
+            .iter()
+            .map(|&harness| {
+                (
+                    harness,
+                    TextEdit::new(self.settings.harness_command(harness)),
+                )
+            })
+            .collect();
+        self.dialog = Some(Dialog::Settings(SettingsForm { commands }));
+    }
+
+    pub fn save_harness_command(&mut self, harness: Harness) {
+        let Some(Dialog::Settings(form)) = &self.dialog else {
+            return;
+        };
+        let Some((_, edit)) = form.commands.iter().find(|(h, _)| *h == harness) else {
+            return;
+        };
+        let command = edit.text.trim().to_string();
+        if command.is_empty() {
+            return;
+        }
+        if let Err(error) = self.settings.set_harness_command(harness, &command) {
+            self.toast("Couldn't save settings", Some(error.to_string()), true);
+        }
+    }
+
+    pub fn rebuild_index(&mut self) {
+        self.index = IndexStatus::Starting;
+        self.workers.rebuild_index();
+    }
+
+    /// `path` for display: under the home directory as `~/…` (the fixture
+    /// home in the demo, so snapshots don't show a temporary directory).
+    pub fn display_path(&self, path: &str) -> String {
+        if let Some(home) = &self.demo {
+            if let Ok(rest) = std::path::Path::new(path).strip_prefix(home.path()) {
+                return format!("~/{}", rest.display());
+            }
+        }
+        agent_history_lib::short_path(path)
+    }
+
+    pub fn terminal(&self) -> crate::terminal::Terminal {
+        let preferred = self
+            .settings
+            .terminal()
+            .as_deref()
+            .and_then(crate::terminal::Terminal::from_setting);
+        crate::terminal::Terminal::choose(preferred)
+    }
+
+    pub fn set_terminal(&mut self, terminal: crate::terminal::Terminal) {
+        if let Err(error) = self.settings.set_terminal(Some(terminal.setting())) {
+            self.toast("Couldn't save settings", Some(error.to_string()), true);
+        }
+    }
+
+    pub fn supports(&self, key: &SessionKey, operation: SessionOperation) -> bool {
+        self.catalog
+            .get(key)
+            .is_some_and(|entry| self.history().supports(&entry.meta, operation))
+    }
+
+    pub fn exports_dir(&self) -> PathBuf {
+        self.history().data_dir().join("exports")
+    }
+
+    pub fn run_action(&self, work: impl FnOnce(&AgentHistory) -> ActionOutcome + Send + 'static) {
+        self.workers.run(work);
+    }
+}
+
+pub fn group_key_of(entry: &Entry) -> String {
+    entry
+        .project
+        .path()
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|| "unknown".into())
+}
+
+/// The text a block shows, for find-in-transcript.
+pub fn block_text(open: &OpenSession, block: &Block) -> String {
+    let Some(transcript) = &open.transcript else {
+        return String::new();
+    };
+    let Some(turn) = transcript.turns.get(block.turn) else {
+        return String::new();
+    };
+    let part_text = |part: &Part| -> String {
+        match part {
+            Part::Text { text, .. } | Part::Thinking { text, .. } | Part::Notice { text, .. } => {
+                text.clone()
+            }
+            Part::ToolCall(call) => format!("{} {}", call.name, call.target),
+        }
+    };
+    match &block.kind {
+        BlockKind::User => turn
+            .parts
+            .iter()
+            .map(part_text)
+            .collect::<Vec<_>>()
+            .join("\n"),
+        BlockKind::Steps(indices) => indices
+            .iter()
+            .filter_map(|i| turn.parts.get(*i))
+            .map(part_text)
+            .collect::<Vec<_>>()
+            .join("\n"),
+        BlockKind::Prose(i)
+        | BlockKind::Thinking(i)
+        | BlockKind::Notice(i)
+        | BlockKind::Edit(i)
+        | BlockKind::SubAgent(i) => turn.parts.get(*i).map(part_text).unwrap_or_default(),
+    }
+}

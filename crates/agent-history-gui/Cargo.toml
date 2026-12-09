@@ -1,0 +1,26 @@
+[package]
+name = "agent-history-gui"
+version = "0.1.0"
+edition = "2021"
+description = "Desktop session browser for agent-history, built with Rune"
+
+[[bin]]
+name = "agent-history-desktop"
+path = "src/main.rs"
+
+[dependencies]
+agent-history-lib = { path = "../agent-history-lib", features = ["fixtures"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "140be42cbb9ae3aa843d7301fd3a12ea32cbaf43" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "140be42cbb9ae3aa843d7301fd3a12ea32cbaf43", features = ["markdown"] }
+rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "140be42cbb9ae3aa843d7301fd3a12ea32cbaf43" }
+chrono = "0.4"
+notify = "6"
+serde_json = "1.0"
+tempfile = "3.12"
+
+[dependencies.similar]
+version = "2.4"
+
+[dependencies.shlex]
+version = "2.0"
+

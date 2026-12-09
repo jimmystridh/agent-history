@@ -1,0 +1,124 @@
+//! Named states for `--snap --scene NAME --demo`: the golden screenshots.
+
+use agent_history_lib::{SearchIndex, SessionScope};
+
+use crate::blocks::BlockKind;
+use crate::catalog::SidebarMode;
+use crate::state::{App, ChildState, IndexStatus};
+
+pub const SCENES: &[(&str, fn(&mut App))] = &[
+    ("projects", |_| {}),
+    ("recent", |s| s.set_mode(SidebarMode::ByDate)),
+    ("transcript", |s| open(s, "Retry billing client")),
+    ("steps", steps),
+    ("subagent", subagent),
+    ("codex", |s| open(s, "Fix flaky webhook")),
+    ("palette", palette),
+    ("settings", |s| s.open_settings()),
+    ("archive", archive),
+    ("find", find),
+];
+
+/// Selects the first Session whose title contains `needle` and reads its
+/// Transcript on this thread.
+pub fn open(s: &mut App, needle: &str) {
+    let Some(key) = s
+        .catalog
+        .entries()
+        .find(|entry| entry.title.contains(needle))
+        .map(|entry| entry.key())
+    else {
+        return;
+    };
+    s.select(key);
+    let history = s.workers.history.clone();
+    if let Some(open) = &mut s.open {
+        if let Ok(transcript) = history.get_transcript_for(&open.meta.locator()) {
+            open.blocks = crate::blocks::blocks(&transcript);
+            open.transcript = Some(std::sync::Arc::new(transcript));
+        }
+    }
+}
+
+fn expand_first(
+    s: &mut App,
+    matches: impl Fn(&BlockKind) -> bool,
+) -> Option<(String, usize, usize)> {
+    let open = s.open.as_ref()?;
+    let block = open.blocks.iter().find(|block| matches(&block.kind))?;
+    let index = match block.kind {
+        BlockKind::SubAgent(index) | BlockKind::Edit(index) => index,
+        _ => 0,
+    };
+    let found = (block.key.clone(), block.turn, index);
+    s.toggle_block(&found.0);
+    Some(found)
+}
+
+fn steps(s: &mut App) {
+    open(s, "Retry billing client");
+    expand_first(
+        s,
+        |kind| matches!(kind, BlockKind::Steps(calls) if calls.len() > 1),
+    );
+}
+
+fn subagent(s: &mut App) {
+    open(s, "Retry billing client");
+    let Some((_, turn, index)) = expand_first(s, |kind| matches!(kind, BlockKind::SubAgent(_)))
+    else {
+        return;
+    };
+    let history = s.workers.history.clone();
+    let Some(open) = &mut s.open else { return };
+    let call = open
+        .transcript
+        .as_ref()
+        .and_then(|t| t.turns[turn].parts[index].as_tool_call())
+        .cloned();
+    if let Some(call) = call {
+        let state = call
+            .child
+            .as_ref()
+            .and_then(|child| history.child_locator(&open.meta, child))
+            .and_then(|locator| history.get_transcript_for(&locator).ok())
+            .map(|transcript| ChildState::Loaded(std::sync::Arc::new(transcript)))
+            .unwrap_or(ChildState::Failed("Sub-agent not found".into()));
+        open.children.insert(call.key.clone(), state);
+    }
+}
+
+fn palette(s: &mut App) {
+    s.open_palette();
+    if let Some(palette) = &mut s.palette {
+        palette.edit = rune::TextEdit::new("signature");
+        palette.edit.focused = true;
+    }
+    s.update_palette();
+    let history = s.workers.history.clone();
+    let Ok(index) = SearchIndex::open_for(&history) else {
+        return;
+    };
+    let mut sessions = history.list_sessions(None);
+    sessions.extend(history.list_archived_sessions(None));
+    if index.sync(&history, &sessions, |_| {}).is_ok() {
+        s.index = IndexStatus::Ready;
+        if let Ok(hits) = index.search("signature", 20) {
+            s.apply_search_results("signature".into(), hits);
+        }
+    }
+}
+
+fn archive(s: &mut App) {
+    s.set_scope(SessionScope::Archive);
+    s.load_now();
+}
+
+fn find(s: &mut App) {
+    open(s, "Retry billing client");
+    s.open_find();
+    if let Some(find) = &mut s.find {
+        find.edit = rune::TextEdit::new("backoff");
+    }
+    s.refresh_find();
+}
