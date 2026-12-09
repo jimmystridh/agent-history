@@ -180,7 +180,7 @@ pub fn harness_mark(harness: Harness, size: f32, k: &Kit) -> El {
         Harness::Opencode => Some("opencode"),
         Harness::Droid => None,
     };
-    match provider.and_then(|name| provider_icons::named(name)) {
+    match provider.and_then(provider_icons::named) {
         Some(mark) => icon(mark, size).color(k.c.icon_base),
         None => row()
             .size(size, size)

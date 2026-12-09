@@ -10,17 +10,17 @@ use agent_history_lib::ResumeCommand;
 pub enum Terminal {
     Ghostty,
     ITerm,
-    AppleTerminal,
+    Apple,
 }
 
 impl Terminal {
-    pub const ALL: [Terminal; 3] = [Terminal::Ghostty, Terminal::ITerm, Terminal::AppleTerminal];
+    pub const ALL: [Terminal; 3] = [Terminal::Ghostty, Terminal::ITerm, Terminal::Apple];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Ghostty => "Ghostty",
             Self::ITerm => "iTerm",
-            Self::AppleTerminal => "Terminal",
+            Self::Apple => "Terminal",
         }
     }
 
@@ -28,7 +28,7 @@ impl Terminal {
         match self {
             Self::Ghostty => "ghostty",
             Self::ITerm => "iterm",
-            Self::AppleTerminal => "terminal",
+            Self::Apple => "terminal",
         }
     }
 
@@ -42,7 +42,7 @@ impl Terminal {
         match self {
             Self::Ghostty => "Ghostty.app",
             Self::ITerm => "iTerm.app",
-            Self::AppleTerminal => "Utilities/Terminal.app",
+            Self::Apple => "Utilities/Terminal.app",
         }
     }
 
@@ -62,7 +62,7 @@ impl Terminal {
                     .into_iter()
                     .find(|terminal| terminal.is_installed())
             })
-            .unwrap_or(Terminal::AppleTerminal)
+            .unwrap_or(Terminal::Apple)
     }
 
     pub fn launch(self, resume: &ResumeCommand) -> std::io::Result<()> {
@@ -100,7 +100,7 @@ impl Terminal {
                  end tell",
                 applescript_string(&line)
             )),
-            Self::AppleTerminal => osascript(&format!(
+            Self::Apple => osascript(&format!(
                 "tell application \"Terminal\"\n\
                  activate\n\
                  do script \"{}\"\n\
@@ -150,7 +150,7 @@ mod tests {
     #[test]
     fn applescript_commands_escape_quotes() {
         let dir = quoted_dir();
-        let command = Terminal::AppleTerminal.command(&resume(dir.path()));
+        let command = Terminal::Apple.command(&resume(dir.path()));
         let script = command
             .get_args()
             .nth(1)

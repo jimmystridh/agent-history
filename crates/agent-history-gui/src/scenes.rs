@@ -6,7 +6,9 @@ use crate::blocks::BlockKind;
 use crate::catalog::SidebarMode;
 use crate::state::{App, ChildState, IndexStatus};
 
-pub const SCENES: &[(&str, fn(&mut App))] = &[
+type Scene = (&'static str, fn(&mut App));
+
+pub const SCENES: &[Scene] = &[
     ("projects", |_| {}),
     ("recent", |s| s.set_mode(SidebarMode::ByDate)),
     ("transcript", |s| open(s, "Retry billing client")),
