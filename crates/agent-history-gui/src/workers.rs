@@ -8,8 +8,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use agent_history_lib::{
-    AgentHistory, HistoryRoots, IndexProgress, ProjectResolver, SearchHit, SearchIndex,
-    SessionLocator, SessionScope, SyncStats, TailChange, Transcript,
+    AgentHistory, ConversationMeta, HistoryRoots, IndexProgress, ProjectResolver, SearchHit,
+    SearchIndex, SessionLocator, SessionScope, SyncStats, TailChange, Transcript,
 };
 use rune::Waker;
 
@@ -51,7 +51,64 @@ pub enum Message {
         query: String,
         hits: Vec<SearchHit>,
     },
+    ToolOutputScan {
+        query: String,
+        scanned: usize,
+        total: usize,
+    },
     ActionDone(ActionOutcome),
+}
+
+pub struct SearchRequest {
+    pub query: String,
+    /// Sessions to read for matches in Tool call output, most relevant
+    /// first; `None` searches the index only.
+    pub tool_output: Option<Arc<Vec<ConversationMeta>>>,
+}
+
+const SCAN_REPORT_INTERVAL: Duration = Duration::from_millis(200);
+
+/// Streams hits from Tool call output until every Session is read or a
+/// newer request arrives, which it hands back.
+fn scan_tool_output(
+    history: &AgentHistory,
+    query: &str,
+    sessions: &[ConversationMeta],
+    requests: &Receiver<SearchRequest>,
+    outbox: &Outbox,
+) -> Option<SearchRequest> {
+    let mut found = Vec::new();
+    let mut reported = Instant::now();
+    for (index, meta) in sessions.iter().enumerate() {
+        if let Ok(newer) = requests.try_recv() {
+            return Some(newer);
+        }
+        if let Ok(transcript) = history.get_transcript_for(&meta.locator()) {
+            found.extend(crate::tool_output::hit(meta, &transcript, query));
+        }
+        let scanned = index + 1;
+        if reported.elapsed() >= SCAN_REPORT_INTERVAL || scanned == sessions.len() {
+            reported = Instant::now();
+            let hits = std::mem::take(&mut found);
+            let (query, total) = (query.to_string(), sessions.len());
+            if !hits.is_empty()
+                && !outbox.send(Message::SearchResults {
+                    query: query.clone(),
+                    hits,
+                })
+            {
+                return None;
+            }
+            if !outbox.send(Message::ToolOutputScan {
+                query,
+                scanned,
+                total,
+            }) {
+                return None;
+            }
+        }
+    }
+    None
 }
 
 #[derive(Debug, Clone)]
@@ -94,7 +151,7 @@ pub struct Workers {
     catalog: Sender<CatalogEvent>,
     _watcher: Option<notify::RecommendedWatcher>,
     tail_generation: Arc<AtomicU64>,
-    search: Option<Sender<String>>,
+    search: Option<Sender<SearchRequest>>,
     rebuild: Option<Sender<()>>,
     index: Arc<Mutex<Option<Arc<SearchIndex>>>>,
     /// Whether an open Session keeps following appends after its first read.
@@ -243,34 +300,49 @@ impl Workers {
             .expect("spawn index worker");
     }
 
-    fn spawn_search(&mut self) {
-        let (tx, queries) = mpsc::channel::<String>();
+    pub(crate) fn spawn_search(&mut self) {
+        let (tx, requests) = mpsc::channel::<SearchRequest>();
         self.search = Some(tx);
         let outbox = self.outbox();
         let shared = self.index.clone();
+        let history = self.history.clone();
         thread::Builder::new()
             .name("search".into())
             .spawn(move || {
-                while let Ok(mut query) = queries.recv() {
-                    while let Ok(newer) = queries.try_recv() {
-                        query = newer;
+                let mut next = None;
+                loop {
+                    let Some(mut request) = next.take().or_else(|| requests.recv().ok()) else {
+                        return;
+                    };
+                    while let Ok(newer) = requests.try_recv() {
+                        request = newer;
                     }
                     let index = shared.lock().unwrap().clone();
                     let hits = match index {
-                        Some(index) => index.search(&query, 50).unwrap_or_default(),
+                        Some(index) => index.search(&request.query, 50).unwrap_or_default(),
                         None => Vec::new(),
                     };
+                    let query = request.query.clone();
                     if !outbox.send(Message::SearchResults { query, hits }) {
                         return;
+                    }
+                    if let Some(sessions) = &request.tool_output {
+                        next = scan_tool_output(
+                            &history,
+                            &request.query,
+                            sessions,
+                            &requests,
+                            &outbox,
+                        );
                     }
                 }
             })
             .expect("spawn search worker");
     }
 
-    pub fn search(&self, query: &str) {
+    pub fn search(&self, request: SearchRequest) {
         if let Some(search) = &self.search {
-            let _ = search.send(query.to_string());
+            let _ = search.send(request);
         }
     }
 

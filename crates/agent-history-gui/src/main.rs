@@ -9,6 +9,7 @@ mod catalog;
 mod scenes;
 mod state;
 mod terminal;
+mod tool_output;
 mod view;
 mod workers;
 
@@ -245,6 +246,66 @@ mod tests {
             rt.presented(&top).unwrap().0,
             top_at,
             "the row being read does not move"
+        );
+    }
+
+    fn palette_hits_for(query: &str, tool_output: bool) -> Vec<(String, Option<String>)> {
+        let mut rt = rune::App::new(spec(|| demo_app(false)))
+            .headless_runtime((1280.0, 820.0), rune::Env::new(true, 1.0));
+        let query = query.to_string();
+        rt.update(move |s, _| {
+            s.workers.spawn_search();
+            s.search_tool_output = tool_output;
+            s.open_palette();
+            s.palette.as_mut().unwrap().edit = rune::TextEdit::new(query);
+            s.update_palette();
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            rt.update(|s, _| {
+                s.drain();
+            });
+            let palette = rt.state.palette.as_ref().unwrap();
+            let finished = match palette.scanned {
+                Some((scanned, total)) => scanned == total,
+                None => !tool_output && palette.answered == palette.edit.text,
+            };
+            if finished {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the search never finished");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let app = &rt.state;
+        app.palette
+            .as_ref()
+            .unwrap()
+            .hits
+            .iter()
+            .map(|hit| {
+                (
+                    app.catalog.get(&hit.key).unwrap().title.clone(),
+                    hit.snippet.as_ref().map(|(text, _)| text.clone()),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn tool_output_is_searched_only_when_turned_on() {
+        assert!(
+            palette_hits_for("signature_roundtrip", false).is_empty(),
+            "the index leaves tool output out"
+        );
+
+        let hits = palette_hits_for("signature_roundtrip", true);
+
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert_eq!(hits[0].0, "Fix flaky webhook signature test");
+        let snippet = hits[0].1.as_deref().unwrap();
+        assert!(
+            snippet.starts_with("Tool output · ") && snippet.contains("signature_roundtrip"),
+            "{snippet}"
         );
     }
 

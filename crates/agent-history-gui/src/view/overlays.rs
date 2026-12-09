@@ -2,7 +2,7 @@
 
 use rune::{col, row, text, Cursor, El, Key, KeyEvent, Tx};
 use rune_kit::{
-    Button, ButtonVariant, Dialog as KitDialog, Kit, SegmentedControl, TextInput, Toast,
+    Button, ButtonVariant, Dialog as KitDialog, Kit, SegmentedControl, Switch, TextInput, Toast,
 };
 use rune_theme_opencode::icons;
 
@@ -93,6 +93,13 @@ pub fn palette(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
         ),
         IndexStatus::Ready => format!("{} results", palette.hits.len()),
         IndexStatus::Failed(error) => format!("Transcript search unavailable: {error}"),
+    };
+    let status = match palette.scanned {
+        Some((scanned, total)) if scanned < total => {
+            format!("{status} · reading tool output {scanned} of {total}")
+        }
+        Some((_, total)) => format!("{status} · read tool output of {total} sessions"),
+        None => status,
     };
     let list = if rows.is_empty() {
         col().w_full().py(24.0).items_center().child(
@@ -355,6 +362,35 @@ fn settings_dialog(
         )
         .children(commands)
         .child(section("Transcript search"))
+        .child(
+            row()
+                .w_full()
+                .gap(16.0)
+                .center_y()
+                .justify_between()
+                .child(
+                    col()
+                        .gap(2.0)
+                        .child(
+                            text("Also search tool output")
+                                .font(k.ty.ui)
+                                .color(k.c.text_base),
+                        )
+                        .child(
+                            text("Reads every session after each search, so it is slower")
+                                .font(k.ty.small)
+                                .color(k.c.text_faint),
+                        ),
+                )
+                .child(
+                    Switch::new(s.search_tool_output)
+                        .label("Also search tool output")
+                        .hide_label()
+                        .on_toggle(|s: &mut App| s.toggle_tool_output_search())
+                        .build(k)
+                        .key("settings-search-tool-output"),
+                ),
+        )
         .child(
             row()
                 .w_full()

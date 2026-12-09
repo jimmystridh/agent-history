@@ -14,7 +14,7 @@ use serde_json::{json, Map, Value};
 
 use crate::blocks::{self, Block, BlockKind};
 use crate::catalog::{self, Catalog, Entry, SessionKey, SidebarItem, SidebarMode};
-use crate::workers::{ActionOutcome, Message, Workers};
+use crate::workers::{ActionOutcome, Message, SearchRequest, Workers};
 
 /// The sidebar re-sorts only after this long without pointer or keys on it.
 pub const SIDEBAR_IDLE_SECONDS: f64 = 2.0;
@@ -120,6 +120,8 @@ pub struct Palette {
     pub selected: usize,
     /// The query the shown index hits answer.
     pub answered: String,
+    /// Sessions read so far, of all, by the tool-output scan for `answered`.
+    pub scanned: Option<(usize, usize)>,
 }
 
 pub struct Find {
@@ -181,6 +183,8 @@ pub struct App {
     pub toasts: Vec<Toast>,
     next_toast: u64,
     pub theme: Theme,
+    /// Whether search also reads Tool call output (ADR 0004: opt-in).
+    pub search_tool_output: bool,
     pub index: IndexStatus,
     /// Session to select once a refreshed list contains it.
     pending_select: Option<SessionKey>,
@@ -235,6 +239,10 @@ impl App {
             toasts: Vec::new(),
             next_toast: 0,
             theme: Theme::from_setting(&text("theme")),
+            search_tool_output: section
+                .get("search_tool_output")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             index: IndexStatus::Starting,
             pending_select: None,
         }
@@ -364,17 +372,28 @@ impl App {
                 true
             }
             Message::IndexReady(result) => {
+                let was_ready = matches!(self.index, IndexStatus::Ready);
                 self.index = match result {
                     Ok(_) => IndexStatus::Ready,
                     Err(error) => IndexStatus::Failed(error),
                 };
-                if let Some(palette) = &self.palette {
-                    let query = palette.edit.text.clone();
-                    self.workers.search(&query);
+                if !was_ready && self.palette.is_some() {
+                    self.update_palette();
                 }
                 true
             }
             Message::SearchResults { query, hits } => self.apply_search_results(query, hits),
+            Message::ToolOutputScan {
+                query,
+                scanned,
+                total,
+            } => match &mut self.palette {
+                Some(palette) if palette.edit.text.trim() == query => {
+                    palette.scanned = Some((scanned, total));
+                    true
+                }
+                _ => false,
+            },
             Message::ActionDone(outcome) => {
                 self.toast(&outcome.message, outcome.detail.clone(), outcome.failed);
                 if outcome.refresh {
@@ -605,6 +624,7 @@ impl App {
             hits: Vec::new(),
             selected: 0,
             answered: String::new(),
+            scanned: None,
         });
         self.update_palette();
     }
@@ -616,9 +636,19 @@ impl App {
         if let Some(palette) = &mut self.palette {
             palette.hits = title_hits;
             palette.selected = 0;
+            palette.scanned = None;
         }
         if query.chars().count() >= 3 {
-            self.workers.search(&query);
+            let tool_output = self.search_tool_output.then(|| {
+                let sessions = self
+                    .catalog
+                    .entries()
+                    .filter(|entry| self.filter.is_none_or(|h| entry.meta.harness == h))
+                    .map(|entry| entry.meta.clone())
+                    .collect();
+                Arc::new(sessions)
+            });
+            self.workers.search(SearchRequest { query, tool_output });
         }
     }
 
@@ -703,12 +733,14 @@ impl App {
         let mode = self.mode.setting();
         let filter = self.filter.map(Harness::badge).unwrap_or("all");
         let theme = self.theme.setting();
+        let search_tool_output = self.search_tool_output;
         let result =
             self.settings
                 .update_section(SETTINGS_SECTION, |section: &mut Map<String, Value>| {
                     section.insert("sidebar_mode".into(), json!(mode));
                     section.insert("harness_filter".into(), json!(filter));
                     section.insert("theme".into(), json!(theme));
+                    section.insert("search_tool_output".into(), json!(search_tool_output));
                 });
         if let Err(error) = result {
             self.toast("Couldn't save settings", Some(error.to_string()), true);
@@ -742,6 +774,11 @@ impl App {
         if let Err(error) = self.settings.set_harness_command(harness, &command) {
             self.toast("Couldn't save settings", Some(error.to_string()), true);
         }
+    }
+
+    pub fn toggle_tool_output_search(&mut self) {
+        self.search_tool_output = !self.search_tool_output;
+        self.save_view_settings();
     }
 
     pub fn rebuild_index(&mut self) {
