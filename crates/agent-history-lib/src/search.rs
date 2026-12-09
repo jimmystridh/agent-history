@@ -111,12 +111,16 @@ impl SearchIndex {
             .filter(|(key, (_, stamp))| known.get(*key) != Some(stamp))
             .map(|(key, (meta, stamp))| (key, *meta, stamp))
             .collect();
-        let removed: Vec<&String> = known.keys().filter(|key| !current.contains_key(*key)).collect();
+        let removed: Vec<&String> = known
+            .keys()
+            .filter(|key| !current.contains_key(*key))
+            .collect();
 
         let total = stale.len();
         progress(IndexProgress { done: 0, total });
         let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
-        let (sender, receiver) = mpsc::sync_channel::<(&String, &ConversationMeta, &String, String)>(64);
+        let (sender, receiver) =
+            mpsc::sync_channel::<(&String, &ConversationMeta, &String, String)>(64);
         let next = std::sync::atomic::AtomicUsize::new(0);
 
         std::thread::scope(|scope| -> Result<()> {
@@ -224,6 +228,13 @@ impl SearchIndex {
         Ok(hits)
     }
 
+    /// Forgets every indexed Session; the next `sync` indexes all of them again.
+    pub fn clear(&self) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute_batch("DELETE FROM session_text; DELETE FROM sessions;")?;
+        Ok(())
+    }
+
     pub fn len(&self) -> Result<usize> {
         let conn = self.conn.lock().expect("search index");
         let count: i64 = conn.query_row("SELECT count(*) FROM sessions", [], |row| row.get(0))?;
@@ -278,7 +289,10 @@ fn stamp(history: &AgentHistory, meta: &ConversationMeta) -> String {
     if let SessionLocator::OpenCode { id, .. } = meta.locator() {
         return format!(
             "opencode:{}",
-            history.opencode_reader().session_updated_at(&id).unwrap_or(0)
+            history
+                .opencode_reader()
+                .session_updated_at(&id)
+                .unwrap_or(0)
         );
     }
     let path = if meta.kind.is_factory_mission() {
@@ -311,7 +325,10 @@ fn session_body(history: &AgentHistory, meta: &ConversationMeta) -> String {
     }
     append_text(&mut body, &transcript);
     let mut seen = HashSet::new();
-    for child in transcript.tool_calls().filter_map(|call| call.child.as_ref()) {
+    for child in transcript
+        .tool_calls()
+        .filter_map(|call| call.child.as_ref())
+    {
         if !seen.insert(child.id.clone()) {
             continue;
         }
@@ -381,7 +398,11 @@ fn find_case_insensitive(haystack: &str, needle: &str) -> Vec<Range<usize>> {
         if window.iter().map(|(_, ch)| *ch).eq(needle.iter().copied()) {
             let (first, _) = window[0];
             let (last, last_char) = window[needle.len() - 1];
-            let end = last + haystack[last..].chars().next().map_or(last_char.len_utf8(), char::len_utf8);
+            let end = last
+                + haystack[last..]
+                    .chars()
+                    .next()
+                    .map_or(last_char.len_utf8(), char::len_utf8);
             found.push(first..end);
             start += needle.len();
         } else {
@@ -439,7 +460,10 @@ mod tests {
         index.sync(&history, &sessions, |_| {}).expect("sync");
 
         // Only in a Bash output of the retry session.
-        assert!(index.search("undeclared crate", 10).expect("search").is_empty());
+        assert!(index
+            .search("undeclared crate", 10)
+            .expect("search")
+            .is_empty());
         // Only in the Codex child thread's answer; found on the parent.
         let hits = index.search("nothing is mocked", 10).expect("search");
         assert_eq!(hits.len(), 1);
@@ -463,10 +487,16 @@ mod tests {
     #[test]
     fn highlight_covers_whole_terms_in_any_case() {
         let (snippet, matches) = highlight("Add \u{E000}Backof\u{E001}f — backoff", &["backoff"]);
-        let found: Vec<&str> = matches.iter().map(|range| &snippet[range.clone()]).collect();
+        let found: Vec<&str> = matches
+            .iter()
+            .map(|range| &snippet[range.clone()])
+            .collect();
         assert_eq!(found, ["Backoff", "backoff"]);
         let (snippet, matches) = highlight("Ärger über ÜBER", &["über"]);
-        let found: Vec<&str> = matches.iter().map(|range| &snippet[range.clone()]).collect();
+        let found: Vec<&str> = matches
+            .iter()
+            .map(|range| &snippet[range.clone()])
+            .collect();
         assert_eq!(found, ["über", "ÜBER"]);
     }
 

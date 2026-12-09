@@ -151,7 +151,15 @@ fn building_the_search_index_over_real_history() {
     for query in ["fn verify_signature", "flaky", "datadoghq.eu", "tremendous"] {
         let search = Instant::now();
         let hits = index.search(query, 20).expect("search");
-        println!("{query:?}: {} hits in {:?}; first: {:?}", hits.len(), search.elapsed(), hits.first().map(|h| &h.snippet));
+        println!(
+            "{query:?}: {} hits in {:?}; first: {:?}",
+            hits.len(),
+            search.elapsed(),
+            hits.first().map(|h| &h.snippet)
+        );
     }
-    println!("{stats:?} in {built:?}; resync {again:?} in {resynced:?}; {} MB", size / 1_000_000);
+    println!(
+        "{stats:?} in {built:?}; resync {again:?} in {resynced:?}; {} MB",
+        size / 1_000_000
+    );
 }
