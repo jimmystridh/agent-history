@@ -14,7 +14,7 @@ name = "agent-history"
 path = "src/main.rs"
 
 [dependencies]
-agent-history-lib = { path = "crates/agent-history-lib" }
+agent-history-lib = { path = "crates/agent-history-lib", features = ["fixtures"] }
 ratatui = { version = "0.26", default-features = false, features = ["crossterm"] }
 crossterm = "0.27"
 serde = { version = "1.0", features = ["derive"] }

@@ -20,9 +20,8 @@ pub(crate) struct RowItem {
 impl RowItem {
     pub(crate) fn from_meta(meta: ConversationMeta) -> Self {
         let summary_preview = meta
-            .summary
-            .as_ref()
-            .map(|summary| single_line_preview(summary, 240))
+            .title()
+            .map(|title| single_line_preview(title, 240))
             .unwrap_or_default();
 
         Self {

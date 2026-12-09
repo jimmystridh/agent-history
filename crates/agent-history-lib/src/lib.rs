@@ -26,6 +26,8 @@ pub mod codex_write;
 pub mod error;
 pub mod export;
 pub mod factory;
+#[cfg(any(test, feature = "fixtures"))]
+pub mod fixtures;
 pub mod harness;
 pub mod index;
 pub mod opencode;

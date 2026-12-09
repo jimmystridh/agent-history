@@ -100,7 +100,11 @@ mod tests {
         )
         .expect("write session");
 
-        let source = SessionSource::live(temp_dir.path().to_path_buf(), Some(Harness::Claude));
+        let roots = agent_history_lib::HistoryRoots {
+            claude_projects: temp_dir.path().to_path_buf(),
+            ..agent_history_lib::HistoryRoots::under_home(temp_dir.path())
+        };
+        let source = SessionSource::live(roots, Some(Harness::Claude));
         let rx = spawn_full_refresh_worker(7, source, SortKey::Created, true);
         let result = rx
             .recv_timeout(Duration::from_secs(2))

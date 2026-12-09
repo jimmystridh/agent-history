@@ -3,7 +3,6 @@ mod app_state;
 mod background;
 mod commands;
 mod config;
-mod demo_data;
 mod first_message;
 mod first_message_preview;
 mod fs_watch;
@@ -30,7 +29,6 @@ mod view_keys;
 
 use anyhow::Result;
 use crossterm::event::{self, Event, KeyEvent};
-use std::path::PathBuf;
 use std::time::Duration;
 
 use app::App;
@@ -55,16 +53,9 @@ fn main() -> Result<()> {
         None => return Ok(()),
     };
     let _demo_temp_dir = startup.demo_temp_dir;
-    let projects_override = startup.projects_override;
 
     // Build app before entering alt screen to avoid blank wait
-    let projects_dir = projects_override.unwrap_or_else(|| {
-        dirs::home_dir()
-            .unwrap_or_else(|| PathBuf::from(""))
-            .join(".claude")
-            .join("projects")
-    });
-    let mut app = App::new_with_projects(projects_dir)?;
+    let mut app = App::new_with_roots(startup.roots)?;
 
     let mut terminal = TerminalSession::enter()?;
 

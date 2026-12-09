@@ -35,6 +35,16 @@ impl TransferRoots {
     }
 }
 
+impl From<&crate::unified::HistoryRoots> for TransferRoots {
+    fn from(roots: &crate::unified::HistoryRoots) -> Self {
+        Self {
+            claude_projects_dir: roots.claude_projects.clone(),
+            codex_sessions_dir: roots.codex_home.join("sessions"),
+            droid_sessions_dir: roots.factory_home.join("sessions"),
+        }
+    }
+}
+
 impl Default for TransferRoots {
     fn default() -> Self {
         Self::discover()

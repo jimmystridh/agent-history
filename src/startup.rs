@@ -1,14 +1,14 @@
-use agent_history_lib::{export_html, sort_conversations_by_earliest, ChatReader};
+use agent_history_lib::fixtures::build_fixture_home;
+use agent_history_lib::{export_html, sort_conversations_by_earliest, ChatReader, HistoryRoots};
 use anyhow::Result;
 use std::path::PathBuf;
 use tempfile::TempDir;
 
-use crate::demo_data::setup_demo_data;
 use crate::shell_integration::print_shell_init;
 
 pub(crate) struct StartupContext {
     pub(crate) demo_temp_dir: Option<TempDir>,
-    pub(crate) projects_override: Option<PathBuf>,
+    pub(crate) roots: HistoryRoots,
 }
 
 pub(crate) fn prepare_startup(args: &[String]) -> Result<Option<StartupContext>> {
@@ -25,20 +25,24 @@ pub(crate) fn prepare_startup(args: &[String]) -> Result<Option<StartupContext>>
         std::process::exit(1);
     }
 
-    let (demo_temp_dir, demo_projects_override) = if startup_args.demo {
-        let (temp_dir, demo_path) = setup_demo_data()?;
-        (Some(temp_dir), Some(demo_path))
+    let (demo_temp_dir, base_roots) = if startup_args.demo {
+        let temp_dir = tempfile::Builder::new()
+            .prefix("agent-history-demo-")
+            .tempdir()?;
+        let roots = build_fixture_home(temp_dir.path(), chrono::Utc::now().timestamp_millis())?;
+        (Some(temp_dir), roots)
     } else {
-        (None, None)
+        (None, HistoryRoots::discover())
     };
 
-    let projects_override = startup_args.projects_override(demo_projects_override);
-    let reader = if let Some(dir) = projects_override.as_ref() {
-        let dir = dir.clone();
-        ChatReader::with_projects_dir(dir)
-    } else {
-        ChatReader::new()
+    let claude_projects = startup_args
+        .projects_override(None)
+        .unwrap_or_else(|| base_roots.claude_projects.clone());
+    let roots = HistoryRoots {
+        claude_projects,
+        ..base_roots
     };
+    let reader = ChatReader::with_projects_dir(roots.claude_projects.clone());
 
     if let Some(command) = startup_args.command {
         match command {
@@ -52,7 +56,7 @@ pub(crate) fn prepare_startup(args: &[String]) -> Result<Option<StartupContext>>
 
     Ok(Some(StartupContext {
         demo_temp_dir,
-        projects_override,
+        roots,
     }))
 }
 

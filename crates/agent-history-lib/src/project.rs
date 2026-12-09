@@ -78,16 +78,23 @@ fn resolve_uncached(cwd: &Path) -> Project {
         let Ok(metadata) = fs::symlink_metadata(&dot_git) else {
             continue;
         };
+        // Canonical paths, so a checkout and its worktrees (whose git files
+        // hold resolved paths) name the same Project.
         if metadata.is_dir() {
-            return Project::Repository(dir.to_path_buf());
+            return Project::Repository(canonical_or_same(dir));
         }
         if metadata.is_file() {
             return Project::Repository(
-                main_repository_of_worktree(dir, &dot_git).unwrap_or_else(|| dir.to_path_buf()),
+                main_repository_of_worktree(dir, &dot_git)
+                    .unwrap_or_else(|| canonical_or_same(dir)),
             );
         }
     }
     Project::Directory(cwd.to_path_buf())
+}
+
+fn canonical_or_same(dir: &Path) -> PathBuf {
+    fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf())
 }
 
 /// A worktree's `.git` file names its private git dir, whose `commondir`
@@ -124,7 +131,7 @@ mod tests {
         fs::create_dir_all(repo.join("crates/lib")).expect("subdir");
 
         let project = ProjectResolver::new().resolve(repo.join("crates/lib").to_str());
-        assert_eq!(project, Project::Repository(repo.clone()));
+        assert_eq!(project, Project::Repository(canonical(&repo)));
         assert_eq!(project.name(), "repo");
     }
 
@@ -159,7 +166,7 @@ mod tests {
 
         assert_eq!(
             ProjectResolver::new().resolve(sub.to_str()),
-            Project::Repository(sub)
+            Project::Repository(canonical(&sub))
         );
     }
 

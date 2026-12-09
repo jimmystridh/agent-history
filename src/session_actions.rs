@@ -62,8 +62,7 @@ pub(crate) fn transfer_selected_session(app: &mut App, target_harness: Harness) 
         .load_messages_for_row(&selected_row)
         .ok_or_else(|| anyhow!("Failed to load selected session messages"))?;
     let meta = meta_from_row(&selected_row);
-    let mut roots = TransferRoots::discover();
-    roots.claude_projects_dir = app.base_projects_dir().clone();
+    let roots = TransferRoots::from(app.roots());
 
     let result = transfer_session_with_roots(&meta, &messages, target_harness, &roots)
         .map_err(|error| anyhow!("{}", error))?;

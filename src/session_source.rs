@@ -1,30 +1,31 @@
-use agent_history_lib::{AgentHistory, Harness, SessionLocator, SessionScope, Transcript};
+use agent_history_lib::{
+    AgentHistory, Harness, HistoryRoots, SessionLocator, SessionScope, Transcript,
+};
 use anyhow::Result;
-use std::path::PathBuf;
 
 use crate::rows::{load_missing_last_message_times, sort_rows_by, RowItem, SortKey};
 
 #[derive(Clone, Debug)]
 pub(crate) enum SessionSource {
     Live {
-        claude_projects_dir: PathBuf,
+        roots: HistoryRoots,
         harness_filter: Option<Harness>,
     },
     Archive {
-        base_projects_dir: PathBuf,
+        roots: HistoryRoots,
     },
 }
 
 impl SessionSource {
-    pub(crate) fn live(claude_projects_dir: PathBuf, harness_filter: Option<Harness>) -> Self {
+    pub(crate) fn live(roots: HistoryRoots, harness_filter: Option<Harness>) -> Self {
         Self::Live {
-            claude_projects_dir,
+            roots,
             harness_filter,
         }
     }
 
-    pub(crate) fn archive(base_projects_dir: PathBuf) -> Self {
-        Self::Archive { base_projects_dir }
+    pub(crate) fn archive(roots: HistoryRoots) -> Self {
+        Self::Archive { roots }
     }
 
     pub(crate) fn list_rows(&self, key: SortKey, desc: bool) -> Vec<RowItem> {
@@ -43,12 +44,8 @@ impl SessionSource {
 
     pub(crate) fn history(&self) -> AgentHistory {
         match self {
-            Self::Live {
-                claude_projects_dir,
-                ..
-            } => AgentHistory::with_claude_projects_dir(claude_projects_dir.clone()),
-            Self::Archive { base_projects_dir } => {
-                AgentHistory::with_claude_projects_dir(base_projects_dir.clone())
+            Self::Live { roots, .. } | Self::Archive { roots } => {
+                AgentHistory::with_roots(roots.clone())
             }
         }
     }

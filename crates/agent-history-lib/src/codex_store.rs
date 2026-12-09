@@ -30,6 +30,23 @@ pub(crate) const THREAD_COLUMNS: [&str; 13] = [
     "model",
 ];
 
+/// The parts of Codex's `state_5.sqlite` schema agent-history relies on, for
+/// fixtures and tests.
+#[cfg(any(test, feature = "fixtures"))]
+pub(crate) const CODEX_STATE_SCHEMA: &str = "
+    CREATE TABLE _sqlx_migrations (version INTEGER PRIMARY KEY);
+    INSERT INTO _sqlx_migrations VALUES (64);
+    CREATE TABLE threads (
+        id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL,
+        created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+        source TEXT NOT NULL DEFAULT 'cli', model_provider TEXT NOT NULL DEFAULT 'openai',
+        cwd TEXT NOT NULL, title TEXT NOT NULL,
+        archived INTEGER NOT NULL DEFAULT 0, archived_at INTEGER,
+        git_branch TEXT, model TEXT, created_at_ms INTEGER, updated_at_ms INTEGER, name TEXT);
+    CREATE TABLE thread_spawn_edges (
+        parent_thread_id TEXT NOT NULL, child_thread_id TEXT NOT NULL PRIMARY KEY,
+        status TEXT NOT NULL);";
+
 /// Layout of a Codex home directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodexHome {
@@ -227,21 +244,8 @@ pub(crate) mod test_support {
     pub fn create_state_db(home: &CodexHome) -> Connection {
         std::fs::create_dir_all(home.root()).expect("codex home");
         let conn = Connection::open(home.state_db()).expect("open state db");
-        conn.execute_batch(
-            "CREATE TABLE _sqlx_migrations (version INTEGER PRIMARY KEY);
-             INSERT INTO _sqlx_migrations VALUES (64);
-             CREATE TABLE threads (
-                id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL,
-                created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
-                source TEXT NOT NULL DEFAULT 'cli', model_provider TEXT NOT NULL DEFAULT 'openai',
-                cwd TEXT NOT NULL, title TEXT NOT NULL,
-                archived INTEGER NOT NULL DEFAULT 0, archived_at INTEGER,
-                git_branch TEXT, model TEXT, created_at_ms INTEGER, updated_at_ms INTEGER, name TEXT);
-             CREATE TABLE thread_spawn_edges (
-                parent_thread_id TEXT NOT NULL, child_thread_id TEXT NOT NULL PRIMARY KEY,
-                status TEXT NOT NULL);",
-        )
-        .expect("create schema");
+        conn.execute_batch(CODEX_STATE_SCHEMA)
+            .expect("create schema");
         conn
     }
 

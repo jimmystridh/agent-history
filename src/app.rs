@@ -1,4 +1,4 @@
-use agent_history_lib::{archive_root_dir, Harness, Transcript};
+use agent_history_lib::{archive_root_dir, Harness, HistoryRoots, Transcript};
 use anyhow::Result;
 use crossterm::event::KeyCode;
 use std::collections::{HashMap, HashSet};
@@ -23,7 +23,7 @@ use crate::text_search::CaseInsensitiveQuery;
 
 pub(crate) struct App {
     projects_dir: PathBuf,
-    base_projects_dir: PathBuf,
+    roots: HistoryRoots,
     viewing_archive: bool,
     harness_filter: Option<Harness>,
     messages_cache: HashMap<String, Transcript>,
@@ -45,10 +45,11 @@ pub(crate) struct App {
 }
 
 impl App {
-    pub(crate) fn new_with_projects(projects_dir: PathBuf) -> Result<Self> {
+    pub(crate) fn new_with_roots(roots: HistoryRoots) -> Result<Self> {
+        let projects_dir = roots.claude_projects.clone();
         let harness_filter_pref = load_harness_filter_pref();
-        let initial_source = SessionSource::live(projects_dir.clone(), harness_filter_pref);
-        let first_msg_source = SessionSource::live(projects_dir.clone(), harness_filter_pref);
+        let initial_source = SessionSource::live(roots.clone(), harness_filter_pref);
+        let first_msg_source = SessionSource::live(roots.clone(), harness_filter_pref);
         let (first_msg_tx, first_msg_rx) = spawn_first_msg_loader(first_msg_source);
         let mut first_msg_rx_opt = Some(first_msg_rx);
         let watch_pref = load_watcher_pref();
@@ -67,7 +68,7 @@ impl App {
 
         let mut app = Self {
             projects_dir: projects_dir.clone(),
-            base_projects_dir: projects_dir.clone(),
+            roots,
             viewing_archive: false,
             harness_filter: harness_filter_pref,
             messages_cache: HashMap::new(),
@@ -99,9 +100,9 @@ impl App {
 
     pub(crate) fn session_source(&self) -> SessionSource {
         if self.viewing_archive {
-            SessionSource::archive(self.base_projects_dir.clone())
+            SessionSource::archive(self.roots.clone())
         } else {
-            SessionSource::live(self.base_projects_dir.clone(), self.harness_filter)
+            SessionSource::live(self.roots.clone(), self.harness_filter)
         }
     }
 
@@ -109,8 +110,8 @@ impl App {
         self.session_source().history()
     }
 
-    pub(crate) fn base_projects_dir(&self) -> &PathBuf {
-        &self.base_projects_dir
+    pub(crate) fn roots(&self) -> &HistoryRoots {
+        &self.roots
     }
 
     pub(crate) fn is_viewing_archive(&self) -> bool {
@@ -627,11 +628,11 @@ impl App {
 
     pub(crate) fn toggle_archive_view(&mut self) {
         self.viewing_archive = !self.viewing_archive;
-        let archive_dir = archive_root_dir(&self.base_projects_dir);
+        let archive_dir = archive_root_dir(&self.roots.claude_projects);
         let claude_dir = if self.viewing_archive {
             archive_dir.clone()
         } else {
-            self.base_projects_dir.clone()
+            self.roots.claude_projects.clone()
         };
         self.projects_dir = claude_dir.clone();
 

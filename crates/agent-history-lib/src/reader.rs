@@ -33,6 +33,14 @@ pub struct ConversationMeta {
 }
 
 impl ConversationMeta {
+    /// What to call the Session: the name given to it, else its summary.
+    pub fn title(&self) -> Option<&str> {
+        self.custom_title
+            .as_deref()
+            .or(self.summary.as_deref())
+            .filter(|title| !title.trim().is_empty())
+    }
+
     pub fn locator(&self) -> SessionLocator {
         if self.kind == SessionKind::FactoryMission {
             SessionLocator::factory_mission(self.id.clone(), self.file.clone())

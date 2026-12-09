@@ -5,6 +5,9 @@ edition = "2021"
 description = "Library for reading and managing agent coding session history (Claude Code, Codex, Droid, OpenCode)"
 license = "MIT"
 
+[features]
+fixtures = []
+
 [dependencies]
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
