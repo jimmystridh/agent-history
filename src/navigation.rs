@@ -1,4 +1,4 @@
-use agent_history_lib::Message;
+use agent_history_lib::Transcript;
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::Rect;
@@ -78,38 +78,36 @@ pub(crate) fn handle_list_mouse_event(app: &mut App, mouse: &MouseEvent, viewpor
                 }
             }
         }
-        MouseEventKind::ScrollDown => {
-            if rect_contains(table_area, column, row) {
-                let step = MOUSE_SCROLL_LINES.max(1);
-                let prev_selected = app.list.selected;
-                let prev_top = app.list.top;
+        MouseEventKind::ScrollDown if rect_contains(table_area, column, row) => {
+            let step = MOUSE_SCROLL_LINES.max(1);
+            let prev_selected = app.list.selected;
+            let prev_top = app.list.top;
 
-                let last_index = row_count.saturating_sub(1);
-                if app.list.selected < last_index {
-                    app.list.selected = app.list.selected.saturating_add(step).min(last_index);
-                    let visible_end = app.list.top.saturating_add(view_height.saturating_sub(1));
-                    if app.list.selected > visible_end {
-                        let new_top = app
-                            .list
-                            .selected
-                            .saturating_sub(view_height.saturating_sub(1));
-                        let max_top = row_count.saturating_sub(view_height);
-                        app.list.top = new_top.min(max_top);
-                    }
-                } else {
+            let last_index = row_count.saturating_sub(1);
+            if app.list.selected < last_index {
+                app.list.selected = app.list.selected.saturating_add(step).min(last_index);
+                let visible_end = app.list.top.saturating_add(view_height.saturating_sub(1));
+                if app.list.selected > visible_end {
+                    let new_top = app
+                        .list
+                        .selected
+                        .saturating_sub(view_height.saturating_sub(1));
                     let max_top = row_count.saturating_sub(view_height);
-                    if app.list.top < max_top {
-                        app.list.top = app.list.top.saturating_add(step).min(max_top);
-                    }
+                    app.list.top = new_top.min(max_top);
                 }
+            } else {
+                let max_top = row_count.saturating_sub(view_height);
+                if app.list.top < max_top {
+                    app.list.top = app.list.top.saturating_add(step).min(max_top);
+                }
+            }
 
-                if prev_selected != app.list.selected || prev_top != app.list.top {
-                    let (selected, top) =
-                        clamp_list_window(app.list.selected, app.list.top, row_count, view_height);
-                    app.list.selected = selected;
-                    app.list.top = top;
-                    changed = true;
-                }
+            if prev_selected != app.list.selected || prev_top != app.list.top {
+                let (selected, top) =
+                    clamp_list_window(app.list.selected, app.list.top, row_count, view_height);
+                app.list.selected = selected;
+                app.list.top = top;
+                changed = true;
             }
         }
         _ => {}
@@ -131,25 +129,21 @@ pub(crate) fn handle_view_mouse_event(app: &mut App, mouse: &MouseEvent, viewpor
     let row = mouse.row;
 
     match mouse.kind {
-        MouseEventKind::ScrollUp => {
-            if rect_contains(content_area, column, row) {
-                let step = MOUSE_SCROLL_LINES.max(1);
-                let new_scroll = current_scroll.saturating_sub(step);
-                if new_scroll != current_scroll {
-                    set_view_scroll(app, new_scroll, view_height);
-                    return true;
-                }
+        MouseEventKind::ScrollUp if rect_contains(content_area, column, row) => {
+            let step = MOUSE_SCROLL_LINES.max(1);
+            let new_scroll = current_scroll.saturating_sub(step);
+            if new_scroll != current_scroll {
+                set_view_scroll(app, new_scroll, view_height);
+                return true;
             }
         }
-        MouseEventKind::ScrollDown => {
-            if rect_contains(content_area, column, row) {
-                let step = MOUSE_SCROLL_LINES.max(1);
-                let new_scroll = current_scroll.saturating_add(step);
-                let before = app.view.scroll;
-                set_view_scroll(app, new_scroll, view_height);
-                if app.view.scroll != before {
-                    return true;
-                }
+        MouseEventKind::ScrollDown if rect_contains(content_area, column, row) => {
+            let step = MOUSE_SCROLL_LINES.max(1);
+            let new_scroll = current_scroll.saturating_add(step);
+            let before = app.view.scroll;
+            set_view_scroll(app, new_scroll, view_height);
+            if app.view.scroll != before {
+                return true;
             }
         }
         _ => {}
@@ -179,7 +173,7 @@ pub(crate) fn open_selected_session(app: &mut App, viewport_height: Option<u16>)
     }
 }
 
-fn render_messages_into_view(app: &mut App, messages: &[Message]) {
+fn render_messages_into_view(app: &mut App, messages: &Transcript) {
     let (lines, text) = render_message_lines(messages, app.view.show_tools, app.view.expand_tools);
     app.view.lines = lines;
     app.view.text = text;
