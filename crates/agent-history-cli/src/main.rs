@@ -6,7 +6,9 @@ use agent_history_lib::{AgentHistory, Harness};
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 
-use commands::{archive, duplicate, list, rename, repath, search, show, star, transfer, unarchive};
+use commands::{
+    archive, duplicate, label, list, rename, repath, search, show, star, transfer, unarchive,
+};
 use output::{Formattable, OutputFormat};
 
 #[derive(Parser)]
@@ -83,6 +85,15 @@ enum Commands {
 
     /// Remove a session's star
     Unstar(star::StarArgs),
+
+    /// Label a session, for every frontend (any harness); new labels are created
+    Label(label::LabelArgs),
+
+    /// Take labels off a session
+    Unlabel(label::LabelArgs),
+
+    /// List every label and how many sessions have it
+    Labels,
 }
 
 fn main() -> Result<()> {
@@ -104,6 +115,9 @@ fn main() -> Result<()> {
         Commands::Repath(args) => repath::execute(&history, args)?.format(cli.format)?,
         Commands::Star(args) => star::execute(&history, args, true)?.format(cli.format)?,
         Commands::Unstar(args) => star::execute(&history, args, false)?.format(cli.format)?,
+        Commands::Label(args) => label::execute(&history, args, true)?.format(cli.format)?,
+        Commands::Unlabel(args) => label::execute(&history, args, false)?.format(cli.format)?,
+        Commands::Labels => label::list(&history).format(cli.format)?,
     };
 
     print!("{}", output);

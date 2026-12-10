@@ -1,6 +1,8 @@
 use std::collections::HashSet;
 
-use agent_history_lib::{AgentHistory, ConversationMeta, Harness, SessionIndexCache};
+use agent_history_lib::{
+    label_name, AgentHistory, ConversationMeta, Harness, LabelBook, SessionIndexCache,
+};
 use anyhow::Result;
 use clap::Args;
 
@@ -15,6 +17,10 @@ pub struct ListArgs {
     /// Only starred conversations
     #[arg(short, long)]
     pub starred: bool,
+
+    /// Only conversations with this label; repeat to require several
+    #[arg(short, long, value_name = "NAME")]
+    pub label: Vec<String>,
 }
 
 fn enrich(
@@ -22,6 +28,7 @@ fn enrich(
     cache: &mut SessionIndexCache,
     archived: bool,
     stars: &HashSet<(Harness, String)>,
+    labels: &LabelBook,
 ) -> ConversationItem {
     let index_entry = cache.find_entry_for_session(&conv.file);
 
@@ -40,6 +47,11 @@ fn enrich(
         archived,
         is_mission: conv.kind.is_factory_mission(),
         starred: stars.contains(&(conv.harness, conv.id.clone())),
+        labels: labels
+            .of(conv.harness, &conv.id)
+            .into_iter()
+            .map(|label| label.name.clone())
+            .collect(),
     }
 }
 
@@ -50,18 +62,19 @@ pub fn execute(
 ) -> Result<ConversationListOutput> {
     let mut cache = SessionIndexCache::new();
     let stars = history.stars().read();
+    let labels = history.labels().read();
 
     let mut conversations: Vec<ConversationItem> = history
         .list_sessions(filter)
         .iter()
-        .map(|c| enrich(c, &mut cache, false, &stars))
+        .map(|c| enrich(c, &mut cache, false, &stars, &labels))
         .collect();
 
     if args.archived {
         let archived_convos: Vec<ConversationItem> = history
             .list_archived_sessions(filter)
             .iter()
-            .map(|c| enrich(c, &mut cache, true, &stars))
+            .map(|c| enrich(c, &mut cache, true, &stars, &labels))
             .collect();
         conversations.extend(archived_convos);
     }
@@ -69,6 +82,8 @@ pub fn execute(
     if args.starred {
         conversations.retain(|conv| conv.starred);
     }
+    let wanted: Vec<String> = args.label.iter().filter_map(|l| label_name(l)).collect();
+    conversations.retain(|conv| wanted.iter().all(|name| conv.labels.contains(name)));
     conversations.sort_by_key(|conv| std::cmp::Reverse(conv.created_at));
 
     let total = conversations.len();

@@ -39,6 +39,7 @@ mod tests {
             let args = ListArgs {
                 archived: false,
                 starred: true,
+                label: Vec::new(),
             };
             list::execute(history, None, &args)
                 .unwrap()

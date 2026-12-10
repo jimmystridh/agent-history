@@ -23,6 +23,8 @@ pub struct ConversationItem {
     pub archived: bool,
     pub is_mission: bool,
     pub starred: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -53,6 +55,7 @@ impl Formattable for ConversationListOutput {
             let archived_marker = if conv.archived { " [archived]" } else { "" };
             let mission_marker = if conv.is_mission { " 🚀" } else { "" };
             let star_marker = if conv.starred { " ★" } else { "" };
+            let label_marker: String = conv.labels.iter().map(|l| format!(" #{l}")).collect();
             let branch_marker = conv
                 .git_branch
                 .as_ref()
@@ -60,10 +63,11 @@ impl Formattable for ConversationListOutput {
                 .unwrap_or_default();
 
             out.push_str(&format!(
-                "- **[{}] {}**{}{}{}{}\n  {}\n  {}\n\n",
+                "- **[{}] {}**{}{}{}{}{}\n  {}\n  {}\n\n",
                 conv.harness.badge(),
                 conv.id,
                 star_marker,
+                label_marker,
                 archived_marker,
                 mission_marker,
                 branch_marker,
@@ -266,6 +270,65 @@ impl Formattable for StarOutput {
         );
         if let Some(title) = &self.title {
             out.push_str(&format!("**Title:** {title}\n"));
+        }
+        Ok(out)
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LabelOutput {
+    pub action: String,
+    pub id: String,
+    pub harness: Harness,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub labels: Vec<String>,
+}
+
+impl Formattable for LabelOutput {
+    fn format_markdown(&self) -> Result<String> {
+        let mut out = format!(
+            "# {}\n\n**Session:** [{}] {}\n",
+            self.action,
+            self.harness.badge(),
+            self.id
+        );
+        if let Some(title) = &self.title {
+            out.push_str(&format!("**Title:** {title}\n"));
+        }
+        let labels = if self.labels.is_empty() {
+            "(none)".to_string()
+        } else {
+            self.labels.join(", ")
+        };
+        out.push_str(&format!("**Labels:** {labels}\n"));
+        Ok(out)
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LabelItem {
+    pub name: String,
+    pub color: String,
+    pub sessions: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LabelsOutput {
+    pub labels: Vec<LabelItem>,
+}
+
+impl Formattable for LabelsOutput {
+    fn format_markdown(&self) -> Result<String> {
+        let mut out = format!("# Labels ({})\n\n", self.labels.len());
+        for label in &self.labels {
+            out.push_str(&format!(
+                "- **{}** ({}): {} session{}\n",
+                label.name,
+                label.color,
+                label.sessions,
+                if label.sessions == 1 { "" } else { "s" }
+            ));
         }
         Ok(out)
     }

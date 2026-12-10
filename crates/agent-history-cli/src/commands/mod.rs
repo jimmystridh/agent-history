@@ -5,6 +5,7 @@ use crate::models::ActionOutput;
 
 pub mod archive;
 pub mod duplicate;
+pub mod label;
 pub mod list;
 pub mod rename;
 pub mod repath;
