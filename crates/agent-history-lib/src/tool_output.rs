@@ -27,6 +27,7 @@ pub fn hit(meta: &ConversationMeta, transcript: &Transcript, query: &str) -> Opt
             id: meta.id.clone(),
             snippet,
             matches: vec![matched],
+            found_by: crate::search::FoundBy::Words,
         })
 }
 

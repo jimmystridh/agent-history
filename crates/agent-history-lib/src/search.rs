@@ -42,6 +42,16 @@ pub struct SearchHit {
     pub snippet: String,
     /// Byte ranges of the matched text within `snippet`.
     pub matches: Vec<Range<usize>>,
+    pub found_by: FoundBy,
+}
+
+/// Which search found a hit: its words, its meaning (ADR 0006), or both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FoundBy {
+    #[default]
+    Words,
+    Meaning,
+    Both,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -224,6 +234,7 @@ impl SearchIndex {
                     id,
                     snippet,
                     matches,
+                    found_by: FoundBy::Words,
                 })
             })
             .collect();
@@ -266,11 +277,11 @@ fn delete(conn: &Connection, key: &str) -> Result<()> {
     Ok(())
 }
 
-fn key(harness: Harness, id: &str) -> String {
+pub(crate) fn key(harness: Harness, id: &str) -> String {
     format!("{}:{id}", harness_name(harness))
 }
 
-fn harness_name(harness: Harness) -> &'static str {
+pub(crate) fn harness_name(harness: Harness) -> &'static str {
     match harness {
         Harness::Claude => "claude",
         Harness::Codex => "codex",
@@ -280,7 +291,7 @@ fn harness_name(harness: Harness) -> &'static str {
     }
 }
 
-fn harness_from_name(name: &str) -> Option<Harness> {
+pub(crate) fn harness_from_name(name: &str) -> Option<Harness> {
     Harness::all()
         .iter()
         .copied()
@@ -288,7 +299,7 @@ fn harness_from_name(name: &str) -> Option<Harness> {
 }
 
 /// Changes whenever the Session's content may have changed.
-fn stamp(history: &AgentHistory, meta: &ConversationMeta) -> String {
+pub(crate) fn stamp(history: &AgentHistory, meta: &ConversationMeta) -> String {
     if let SessionLocator::OpenCode { id, .. } = meta.locator() {
         return format!(
             "opencode:{}",

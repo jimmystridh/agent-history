@@ -36,6 +36,12 @@ pub enum HistoryError {
     #[error("{0}")]
     Unsupported(String),
 
+    #[error("Semantic search: {0}")]
+    Semantic(String),
+
+    #[error("Cancelled")]
+    Cancelled,
+
     #[error(transparent)]
     Io(#[from] std::io::Error),
 

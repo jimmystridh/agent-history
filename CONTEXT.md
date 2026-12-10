@@ -44,6 +44,14 @@ _Avoid_: Pin (Codex's own flag), favourite, bookmark
 A name and colour the user gives Sessions to find them again; a Session can have any number. Like a Star it is kept by agent-history for every Harness, never written into a Harness's storage, belongs to the Session's Harness and id, and is not carried over to copies. Deleting a Label takes it off every Session and never touches the Sessions.
 _Avoid_: Tag (Antigravity's own field), category, folder
 
+**Semantic search**:
+Finding Sessions by what they are about rather than by the words they contain, in Swedish and English. Off until the user turns it on; it never sends a Session anywhere.
+_Avoid_: AI search, vector search, smart search
+
+**Passage**:
+A piece of a Session's prompts and replies, short enough for Semantic search to compare as one unit. A Session is as close to a query as its closest Passage.
+_Avoid_: Chunk, snippet (a Snippet is what a search result shows)
+
 **Project**:
 The git repository a Session's Working directory belongs to (worktrees count as their main repository), or the Working directory itself when it is not in a repository.
 _Avoid_: Group, workspace, folder, repo

@@ -7,6 +7,9 @@ license = "MIT"
 
 [features]
 fixtures = []
+# Local semantic search: an ONNX embedding model run in-process. Only targets
+# with a prebuilt ONNX Runtime can enable it (ADR 0006).
+semantic = ["dep:ort", "dep:tokenizers", "dep:ureq", "dep:sha2"]
 
 [dependencies]
 serde = { version = "1.0", features = ["derive"] }
@@ -24,6 +27,10 @@ pulldown-cmark = "0.10"
 shlex = "2.0"
 fs2 = "0.4"
 prost = "0.14"
+ort = { version = "=2.0.0-rc.15", optional = true, default-features = false, features = ["std", "download-binaries", "tls-rustls"] }
+tokenizers = { version = "0.23", optional = true, default-features = false, features = ["fancy-regex"] }
+ureq = { version = "2.12", optional = true }
+sha2 = { version = "0.10", optional = true }
 
 [dev-dependencies]
 tempfile = "3.12"
