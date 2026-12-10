@@ -269,7 +269,7 @@ fn archive_button(s: &App, key: &SessionKey, k: &'static Kit) -> Option<El> {
         .control_size(ControlSize::Small)
         .variant(IconButtonVariant::GhostMuted)
         .label(label);
-    let built = match s.hovered_blocker(key) {
+    let built = match s.blocker(key) {
         Some(blocker) => k.disabled_dim_alpha(
             button.help(blocker.reason(&label.to_lowercase())).build(k),
             true,

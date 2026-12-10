@@ -8,13 +8,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use agent_history_lib::{
-    AgentHistory, AntigravityReader, ConversationMeta, HistoryRoots, IndexProgress,
+    AgentHistory, AntigravityReader, Blocker, ConversationMeta, HistoryRoots, IndexProgress,
     ProjectResolver, SearchHit, SearchIndex, SessionLocator, SessionScope, SyncStats, TailChange,
     Transcript,
 };
 use rune::Waker;
 
-use crate::catalog::{self, Entry};
+use crate::catalog::{self, Entry, SessionKey};
 
 /// The session list is re-read when the history changes on disk, at most
 /// this often while it keeps changing (an agent writing every second).
@@ -59,6 +59,10 @@ pub enum Message {
         total: usize,
     },
     ActionDone(ActionOutcome),
+    Blocker {
+        key: SessionKey,
+        blocker: Option<Blocker>,
+    },
 }
 
 pub struct SearchRequest {
@@ -156,6 +160,7 @@ pub struct Workers {
     _watcher: Option<notify::RecommendedWatcher>,
     tail_generation: Arc<AtomicU64>,
     search: Option<Sender<SearchRequest>>,
+    blockers: Option<Sender<(SessionKey, ConversationMeta)>>,
     rebuild: Option<Sender<()>>,
     index: Arc<Mutex<Option<Arc<SearchIndex>>>>,
     /// Whether an open Session keeps following appends after its first read.
@@ -189,6 +194,7 @@ impl Workers {
             },
             tail_generation: Arc::new(AtomicU64::new(0)),
             search: None,
+            blockers: None,
             rebuild: None,
             index: Arc::new(Mutex::new(None)),
             follow: true,
@@ -197,6 +203,7 @@ impl Workers {
             workers.spawn_catalog(scope, catalog_requests);
             workers.spawn_index();
             workers.spawn_search();
+            workers.spawn_blockers();
         }
         workers
     }
@@ -347,6 +354,48 @@ impl Workers {
                 }
             })
             .expect("spawn search worker");
+    }
+
+    /// Checks what keeps Sessions from being changed, which can take a
+    /// while (an Antigravity family is found by reading its conversations),
+    /// for the latest request only: the pointer sweeping across rows asks
+    /// for many and waits for none.
+    fn spawn_blockers(&mut self) {
+        let (tx, requests) = mpsc::channel::<(SessionKey, ConversationMeta)>();
+        self.blockers = Some(tx);
+        let outbox = self.outbox();
+        let history = self.history.clone();
+        thread::Builder::new()
+            .name("blockers".into())
+            .spawn(move || {
+                while let Ok(mut request) = requests.recv() {
+                    while let Ok(newer) = requests.try_recv() {
+                        request = newer;
+                    }
+                    let (key, meta) = request;
+                    let blocker = history.blocker(&meta);
+                    if !outbox.send(Message::Blocker { key, blocker }) {
+                        return;
+                    }
+                }
+            })
+            .expect("spawn blocker worker");
+    }
+
+    /// What keeps `meta` from being changed: reported later as
+    /// `Message::Blocker`, or answered now when no workers run.
+    pub fn check_blocker(
+        &self,
+        key: SessionKey,
+        meta: ConversationMeta,
+    ) -> Option<Option<Blocker>> {
+        match &self.blockers {
+            Some(blockers) => {
+                let _ = blockers.send((key, meta));
+                None
+            }
+            None => Some(self.history.blocker(&meta)),
+        }
     }
 
     pub fn search(&self, request: SearchRequest) {

@@ -30,7 +30,7 @@ pub fn open_session_menu(s: &mut App, key: &SessionKey, anchor: PopupAnchor, tx:
 fn session_menu(s: &App, key: &SessionKey) -> Option<PopupMenu> {
     let meta = s.catalog.get(key)?.meta.clone();
     let supports = |operation| s.history().supports(&meta, operation);
-    let blocker = s.history().blocker(&meta);
+    let blocker = s.blocker(key);
     let change = |id: &str, label: &str| PopupItem::new(id, label).enabled(blocker.is_none());
     let mut menu = PopupMenu::new();
     if let Some(blocker) = blocker {
@@ -555,7 +555,7 @@ mod tests {
 
     #[test]
     fn sessions_open_in_codex_offer_no_changes() {
-        let rt = demo();
+        let mut rt = demo();
         let key = key_titled(&rt, "Fix flaky webhook signature test");
         let enabled = |rt: &Runtime<App>, id: &str| {
             session_menu(&rt.state, &key)
@@ -575,6 +575,8 @@ mod tests {
         std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
         let held = std::fs::File::create(&lock).unwrap();
         fs2::FileExt::lock_exclusive(&held).unwrap();
+        let hovered = key.clone();
+        rt.update(move |s, _| s.hover_row(&hovered, true));
 
         for change in ["rename", "duplicate", "repath", "archive"] {
             assert_eq!(enabled(&rt, change), Some(false), "{change} while open");

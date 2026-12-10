@@ -199,7 +199,8 @@ pub struct App {
     next_toast: u64,
     pub stars: HashSet<SessionKey>,
     /// The row under the pointer, and the app that has it open, if any.
-    pub hovered: Option<(SessionKey, Option<Blocker>)>,
+    /// What keeps each Session from being changed, as last checked.
+    pub blockers: HashMap<SessionKey, Option<Blocker>>,
     pub theme: Theme,
     /// Whether search also reads Tool call output (ADR 0004: opt-in).
     pub search_tool_output: bool,
@@ -261,7 +262,7 @@ impl App {
             toasts: Vec::new(),
             next_toast: 0,
             stars,
-            hovered: None,
+            blockers: HashMap::new(),
             theme: Theme::from_setting(&text("theme")),
             search_tool_output: section
                 .get("search_tool_output")
@@ -450,6 +451,9 @@ impl App {
                 }
                 _ => false,
             },
+            Message::Blocker { key, blocker } => {
+                self.blockers.insert(key, blocker) != Some(blocker)
+            }
             Message::ActionDone(outcome) => {
                 self.toast(&outcome.message, outcome.detail.clone(), outcome.failed);
                 if let (Some(undo), Some(toast)) = (&outcome.undo, self.toasts.last_mut()) {
@@ -602,6 +606,7 @@ impl App {
             return;
         };
         let meta = entry.meta.clone();
+        self.check_blocker(&key);
         let generation = self.workers.open(meta.locator());
         self.find = None;
         self.open = Some(OpenSession {
@@ -864,33 +869,27 @@ impl App {
         }
     }
 
-    /// Remembers the row under the pointer and whether another app has it
-    /// open, checked once as the pointer arrives rather than on every frame.
+    /// Starts checking what keeps the row under the pointer from being
+    /// changed, off the UI thread so the hover follows the pointer at once.
     pub fn hover_row(&mut self, key: &SessionKey, inside: bool) {
-        if !inside {
-            if self
-                .hovered
-                .as_ref()
-                .is_some_and(|(hovered, _)| hovered == key)
-            {
-                self.hovered = None;
-            }
-            return;
+        if inside {
+            self.check_blocker(key);
         }
-        let blocker = self
-            .catalog
-            .get(key)
-            .and_then(|entry| self.history().blocker(&entry.meta));
-        self.hovered = Some((key.clone(), blocker));
     }
 
-    /// What keeps `key` from being changed, as checked when the pointer
-    /// arrived.
-    pub fn hovered_blocker(&self, key: &SessionKey) -> Option<Blocker> {
-        self.hovered
-            .as_ref()
-            .filter(|(hovered, _)| hovered == key)
-            .and_then(|(_, blocker)| *blocker)
+    fn check_blocker(&mut self, key: &SessionKey) {
+        let Some(entry) = self.catalog.get(key) else {
+            return;
+        };
+        if let Some(blocker) = self.workers.check_blocker(key.clone(), entry.meta.clone()) {
+            self.blockers.insert(key.clone(), blocker);
+        }
+    }
+
+    /// What keeps `key` from being changed, as last checked: when the
+    /// pointer arrived on its row or it was opened.
+    pub fn blocker(&self, key: &SessionKey) -> Option<Blocker> {
+        self.blockers.get(key).copied().flatten()
     }
 
     // ----- settings -----
