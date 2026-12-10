@@ -22,6 +22,9 @@ use crate::catalog::{self, Entry, SessionKey};
 /// The session list is re-read when the history changes on disk, at most
 /// this often while it keeps changing (an agent writing every second).
 const CATALOG_MIN_INTERVAL: Duration = Duration::from_secs(3);
+/// Between reloads the worker rests at least this many times as long as the
+/// last reload took, so a slow history never keeps a core busy.
+const CATALOG_REST_FACTOR: u32 = 5;
 /// And at least this often, in case a change was not reported.
 const CATALOG_FALLBACK: Duration = Duration::from_secs(60);
 /// How often the open Transcript checks for new lines. Bursts of appends
@@ -262,6 +265,8 @@ impl Workers {
                     let entries = catalog::load(&history, &resolver, &mut previews, scope);
                     let stars = crate::state::star_keys(&history);
                     let labels = history.labels().read();
+                    let min_interval =
+                        CATALOG_MIN_INTERVAL.max(loaded_at.elapsed() * CATALOG_REST_FACTOR);
                     if !outbox.send(Message::Catalog {
                         scope,
                         entries,
@@ -273,7 +278,7 @@ impl Workers {
                     changed_since = changed_since.filter(|at| *at > loaded_at);
                     loop {
                         let wait = match changed_since {
-                            Some(_) => CATALOG_MIN_INTERVAL.saturating_sub(loaded_at.elapsed()),
+                            Some(_) => min_interval.saturating_sub(loaded_at.elapsed()),
                             None => CATALOG_FALLBACK,
                         };
                         match events.recv_timeout(wait) {
