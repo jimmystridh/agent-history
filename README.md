@@ -32,6 +32,7 @@ searching, and mutating supported sessions.
 - Sort by created time, path, or last message time
 - Lazy first-message previews for quick startup on large histories
 - Background global search across transcripts
+- Optional semantic search: finds sessions by meaning, in Swedish and English, with a local model (a one-time 135 MB download, off until you turn it on; macOS on Apple silicon and Linux on glibc)
 - Conversation reader with Markdown-ish formatting and syntax-highlighted code fences
 - Tool-call display with collapsed/expanded modes
 - Session info, settings, and picker modals
@@ -152,6 +153,13 @@ Conversation view:
 | `e` | Export to HTML |
 | `Esc` / `q` | Return to list |
 
+Settings (`,`), on the semantic search line:
+
+| Key | Action |
+| --- | --- |
+| `Space` | Turn semantic search on (downloads the model), or off after a second press (deletes the model and its index) |
+| `r` | Rebuild the semantic index |
+
 ## CLI Usage
 
 The `ah` command is useful for scripts, shell pipelines, and quick inspection.
@@ -199,6 +207,22 @@ ah search "migration" --project agent-history --label bug --limit 10
 
 # Also look in tool output (command results, file contents); slower
 ah search "connection refused" --tool-output
+
+# Semantic search: turn it on (downloads the model, then embeds every session
+# in the background of later commands), check it, rebuild it or remove it
+ah semantic on
+ah semantic
+ah semantic rebuild
+ah semantic off
+
+# When it's on, search merges sessions with the words and sessions close in
+# meaning; quotes, --exact or --meaning pick one side
+ah search "flaky watcher test"
+ah search "hur stjärnmärker jag en session" --meaning
+ah search '"connection refused"'
+
+# Sessions close in meaning to one session
+ah similar <session-id>
 
 # Resume a session in its own agent: in this terminal, in a new Ghostty,
 # iTerm or Terminal window (the one chosen in the desktop app by default),
@@ -276,7 +300,8 @@ filter, grouped mode, resume commands, and quit-after-launch behavior.
 ## Privacy
 
 `agent-history` reads local files and local SQLite databases only. It does not
-send session content anywhere. HTML exports are written under `./exports/` from
+send session content anywhere. Semantic search runs its model on your machine;
+turning it on downloads the model from Hugging Face once, and nothing else. HTML exports are written under `./exports/` from
 the current working directory.
 
 ## Development
