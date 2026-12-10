@@ -22,9 +22,6 @@ tempfile = "3.12"
 [dependencies.similar]
 version = "2.4"
 
-[dependencies.shlex]
-version = "2.0"
-
 [dev-dependencies]
 fs2 = "0.4"
 png = "0.18"

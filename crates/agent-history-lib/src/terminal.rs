@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use agent_history_lib::ResumeCommand;
+use crate::resume::ResumeCommand;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Terminal {
@@ -134,7 +134,7 @@ fn dirs_home() -> Option<std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_history_lib::Harness;
+    use crate::harness::Harness;
 
     fn resume(dir: &Path) -> ResumeCommand {
         ResumeCommand::new(Harness::Claude, "claude", "abc", dir.to_str()).unwrap()

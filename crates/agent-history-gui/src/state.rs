@@ -1062,16 +1062,16 @@ impl App {
         agent_history_lib::short_path(path)
     }
 
-    pub fn terminal(&self) -> crate::terminal::Terminal {
+    pub fn terminal(&self) -> agent_history_lib::Terminal {
         let preferred = self
             .settings
             .terminal()
             .as_deref()
-            .and_then(crate::terminal::Terminal::from_setting);
-        crate::terminal::Terminal::choose(preferred)
+            .and_then(agent_history_lib::Terminal::from_setting);
+        agent_history_lib::Terminal::choose(preferred)
     }
 
-    pub fn set_terminal(&mut self, terminal: crate::terminal::Terminal) {
+    pub fn set_terminal(&mut self, terminal: agent_history_lib::Terminal) {
         if let Err(error) = self.settings.set_terminal(Some(terminal.setting())) {
             self.toast("Couldn't save settings", Some(error.to_string()), true);
         }

@@ -9,8 +9,8 @@ use rune::{PopupAnchor, PopupItem, PopupMenu, TextEdit, Tx};
 
 use crate::catalog::SessionKey;
 use crate::state::{App, Dialog, Undo};
-use crate::terminal::Terminal;
 use crate::workers::ActionOutcome;
+use agent_history_lib::Terminal;
 
 pub fn open_session_menu(s: &mut App, key: &SessionKey, anchor: PopupAnchor, tx: &mut Tx) {
     let Some(menu) = session_menu(s, key) else {

@@ -10,8 +10,6 @@ mod labeling;
 mod links;
 mod scenes;
 mod state;
-mod terminal;
-mod tool_output;
 mod view;
 mod workers;
 

@@ -443,26 +443,9 @@ impl PreviewCache {
                     .is_none_or(|(stamp, _)| stamp.is_none() || *stamp != stamps[i])
             })
             .collect();
-        let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
-        let chunk = stale.len().div_ceil(threads).max(1);
-        let fresh: Vec<(usize, SessionPreview)> = std::thread::scope(|scope| {
-            let workers: Vec<_> = stale
-                .chunks(chunk)
-                .map(|indices| {
-                    scope.spawn(move || {
-                        indices
-                            .iter()
-                            .map(|&i| (i, history.preview(&sessions[i])))
-                            .collect::<Vec<_>>()
-                    })
-                })
-                .collect();
-            workers
-                .into_iter()
-                .flat_map(|worker| worker.join().unwrap_or_default())
-                .collect()
-        });
-        for (i, preview) in fresh {
+        let stale_sessions: Vec<&ConversationMeta> = stale.iter().map(|&i| &sessions[i]).collect();
+        let fresh = history.previews(&stale_sessions);
+        for (i, preview) in stale.into_iter().zip(fresh) {
             self.previews
                 .insert(sessions[i].file.clone(), (stamps[i], preview));
         }

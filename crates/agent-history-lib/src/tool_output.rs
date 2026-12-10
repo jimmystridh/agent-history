@@ -3,7 +3,9 @@
 
 use std::ops::Range;
 
-use agent_history_lib::{ConversationMeta, SearchHit, Transcript};
+use crate::reader::ConversationMeta;
+use crate::search::SearchHit;
+use crate::transcript::Transcript;
 
 const LABEL: &str = "Tool output · ";
 const BEFORE: usize = 48;

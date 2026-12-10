@@ -51,6 +51,8 @@ pub mod session;
 pub mod settings;
 pub mod stars;
 pub mod tail;
+pub mod terminal;
+pub mod tool_output;
 pub mod transcript;
 pub mod transfer;
 pub mod unified;
@@ -84,6 +86,7 @@ pub use session::{SessionKind, SessionLocator, SessionScope};
 pub use settings::Settings;
 pub use stars::{Stars, STARS_FILE};
 pub use tail::{TailChange, TranscriptTail};
+pub use terminal::Terminal;
 pub use transcript::{
     ChildRef, EditChange, FileEdit, Part, Role, TokenUsage, ToolCall, ToolKind, ToolStatus,
     Transcript, Turn,

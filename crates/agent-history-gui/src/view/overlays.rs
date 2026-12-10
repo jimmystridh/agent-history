@@ -9,8 +9,8 @@ use rune_theme_opencode::icons;
 use crate::catalog::relative_time;
 use crate::labeling::PaletteQuery;
 use crate::state::{App, Dialog, IndexStatus, Theme};
-use crate::terminal::Terminal;
 use crate::view::{harness_mark, labels};
+use agent_history_lib::Terminal;
 
 const PALETTE_ROWS: usize = 40;
 

@@ -32,6 +32,29 @@ pub struct SessionPreview {
 }
 
 impl AgentHistory {
+    /// Previews of `sessions`, in order, read on every core.
+    pub fn previews(&self, sessions: &[&ConversationMeta]) -> Vec<SessionPreview> {
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let chunk = sessions.len().div_ceil(threads).max(1);
+        std::thread::scope(|scope| {
+            let workers: Vec<_> = sessions
+                .chunks(chunk)
+                .map(|chunk| {
+                    scope.spawn(move || {
+                        chunk
+                            .iter()
+                            .map(|meta| self.preview(meta))
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .flat_map(|worker| worker.join().expect("preview worker"))
+                .collect()
+        })
+    }
+
     pub fn preview(&self, meta: &ConversationMeta) -> SessionPreview {
         let jsonl = meta.kind == SessionKind::File
             && meta.file.extension().is_some_and(|ext| ext == "jsonl");

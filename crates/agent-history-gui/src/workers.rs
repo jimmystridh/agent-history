@@ -91,7 +91,11 @@ fn scan_tool_output(
             return Some(newer);
         }
         if let Ok(transcript) = history.get_transcript_for(&meta.locator()) {
-            found.extend(crate::tool_output::hit(meta, &transcript, query));
+            found.extend(agent_history_lib::tool_output::hit(
+                meta,
+                &transcript,
+                query,
+            ));
         }
         let scanned = index + 1;
         if reported.elapsed() >= SCAN_REPORT_INTERVAL || scanned == sessions.len() {
