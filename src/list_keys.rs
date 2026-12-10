@@ -69,6 +69,9 @@ pub(crate) fn handle_list_key(
         KeyCode::Char('*') if !app.is_input_active() => {
             app.toggle_star_selected();
         }
+        KeyCode::Char('#') if !app.is_input_active() => {
+            app.start_label_selected();
+        }
         KeyCode::Char('H') if !app.is_input_active() => {
             app.open_harness_picker();
         }
@@ -144,6 +147,18 @@ pub(crate) fn handle_list_key(
         }
         KeyCode::Char(c) if app.list.search_input => {
             app.list.search_query.push(c);
+        }
+        KeyCode::Esc if app.label_input => {
+            app.label_input = false;
+        }
+        KeyCode::Enter if app.label_input => {
+            app.apply_label_query();
+        }
+        KeyCode::Backspace if app.label_input => {
+            app.label_query.pop();
+        }
+        KeyCode::Char(c) if app.label_input => {
+            app.label_query.push(c);
         }
         KeyCode::Esc if app.rename_input => {
             app.rename_input = false;

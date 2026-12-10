@@ -183,14 +183,7 @@ pub(crate) fn render_list(f: &mut ratatui::Frame, area: Rect, app: &App) {
                         Style::default().fg(theme::WARNING),
                     )),
                     separator_cell(),
-                    Cell::from(if app.is_starred(row) {
-                        Line::from(vec![
-                            Span::styled("★ ", Style::default().fg(theme::WARNING)),
-                            Span::raw(pad(&row.first_msg, msg_w.saturating_sub(2))),
-                        ])
-                    } else {
-                        Line::from(pad(&row.first_msg, msg_w))
-                    }),
+                    Cell::from(title_line(app, row, msg_w)),
                 ];
                 Row::new(cells).style(style)
             }
@@ -222,6 +215,20 @@ pub(crate) fn render_list(f: &mut ratatui::Frame, area: Rect, app: &App) {
         format!(" /{}  — Enter run  Esc cancel", app.list.search_query)
     } else if app.rename_input {
         format!(" Rename: {}_  — Enter save  Esc cancel", app.rename_query)
+    } else if app.label_input {
+        let current: Vec<String> = app
+            .selected_conversation()
+            .map(|row| app.row_labels(row).iter().map(|l| l.name.clone()).collect())
+            .unwrap_or_default();
+        let current = if current.is_empty() {
+            "none".to_string()
+        } else {
+            current.join(", ")
+        };
+        format!(
+            " Label: {}_  — Enter add or remove (comma-separate several)  Esc cancel  ·  now: {current}",
+            app.label_query
+        )
     } else if app.repath_input {
         format!(" Path: {}_  — Enter save  Esc cancel", app.repath_query)
     } else if let Some(status) = &app.status_message {
@@ -336,4 +343,35 @@ fn sort_label(app: &App) -> &'static str {
         SortKey::Path => "path",
         SortKey::LastMsg => "last",
     }
+}
+
+/// A row's title after its star, followed by its Labels as `#name`.
+fn title_line<'a>(app: &App, row: &'a crate::rows::RowItem, width: usize) -> Line<'a> {
+    let mut spans = Vec::new();
+    let mut room = width;
+    if app.is_starred(row) {
+        spans.push(Span::styled("★ ", Style::default().fg(theme::WARNING)));
+        room = room.saturating_sub(2);
+    }
+    let labels: Vec<Span> = app
+        .row_labels(row)
+        .iter()
+        .map(|label| {
+            Span::styled(
+                format!(" #{}", label.name),
+                Style::default().fg(theme::label_color(label.color)),
+            )
+        })
+        .collect();
+    let labels_width: usize = labels.iter().map(|span| span.content.chars().count()).sum();
+    let title_room = room.saturating_sub(labels_width);
+    let title: String = row.first_msg.chars().take(title_room).collect();
+    let title_width = title.chars().count();
+    spans.push(Span::raw(title));
+    spans.extend(labels);
+    let used = title_width + labels_width;
+    if used < room {
+        spans.push(Span::raw(" ".repeat(room - used)));
+    }
+    Line::from(spans)
 }

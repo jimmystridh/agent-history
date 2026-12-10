@@ -41,6 +41,10 @@ pub(crate) struct App {
     pub(crate) status_message: Option<String>,
     /// Starred Sessions, shared with the other frontends.
     pub(crate) stars: HashSet<(Harness, String)>,
+    /// Labels and their Sessions, shared with the other frontends.
+    pub(crate) labels: agent_history_lib::LabelBook,
+    pub(crate) label_input: bool,
+    pub(crate) label_query: String,
     first_msg_tx: Option<Sender<FirstMsgRequest>>,
     first_msg_rx: Option<Receiver<FirstMsgResult>>,
     first_msg_pending: HashSet<String>,
@@ -93,6 +97,9 @@ impl App {
             resume_session_request: None,
             status_message: None,
             stars: HashSet::new(),
+            labels: Default::default(),
+            label_input: false,
+            label_query: String::new(),
             first_msg_tx: Some(first_msg_tx.clone()),
             first_msg_rx: first_msg_rx_opt.take(),
             first_msg_pending: HashSet::new(),
@@ -104,6 +111,47 @@ impl App {
 
     pub(crate) fn reload_stars(&mut self) {
         self.stars = self.history().stars().read();
+        self.labels = self.history().labels().read();
+    }
+
+    pub(crate) fn row_labels(&self, row: &RowItem) -> Vec<&agent_history_lib::Label> {
+        self.labels.of(row.harness, &row.id)
+    }
+
+    pub(crate) fn start_label_selected(&mut self) {
+        if self.selected_conversation().is_some() {
+            self.label_input = true;
+            self.label_query.clear();
+        }
+    }
+
+    /// Toggles each Label named in the prompt on the selected Session,
+    /// creating new ones.
+    pub(crate) fn apply_label_query(&mut self) {
+        self.label_input = false;
+        let Some(row) = self.selected_conversation() else {
+            return;
+        };
+        let (harness, id) = (row.harness, row.id.clone());
+        let names: Vec<String> = self
+            .label_query
+            .split([',', ' '])
+            .filter_map(agent_history_lib::label_name)
+            .collect();
+        let labels = self.history().labels();
+        let mut changed = Vec::new();
+        for name in names {
+            let labelled = !self.labels.has(harness, &id, &name);
+            if let Err(error) = labels.set(harness, &id, &name, labelled) {
+                self.set_status_message(format!("Couldn't change the label: {error}"));
+                return;
+            }
+            self.labels = labels.read();
+            changed.push(format!("{}{name}", if labelled { "+" } else { "−" }));
+        }
+        if !changed.is_empty() {
+            self.set_status_message(format!("Labels {}", changed.join(" ")));
+        }
     }
 
     pub(crate) fn is_starred(&self, row: &RowItem) -> bool {
@@ -434,6 +482,7 @@ impl App {
             || self.view.search_input
             || self.modals.show_settings
             || self.rename_input
+            || self.label_input
             || self.repath_input
             || self.modals.picker_kind.is_some()
     }
@@ -925,6 +974,22 @@ mod tests {
         app.toggle_star_selected();
         assert!(!app.is_starred(&row));
         assert!(!shared.is_starred(row.harness, &row.id));
+
+        app.start_label_selected();
+        app.label_query = "Bug, ci".into();
+        app.apply_label_query();
+        let names: Vec<&str> = app
+            .row_labels(&row)
+            .iter()
+            .map(|l| l.name.as_str())
+            .collect();
+        assert_eq!(names, ["bug", "ci"]);
+        let shared = agent_history_lib::AgentHistory::with_roots(app.roots.clone()).labels();
+        assert!(shared.read().has(row.harness, &row.id, "ci"), "shared too");
+        app.start_label_selected();
+        app.label_query = "ci".into();
+        app.apply_label_query();
+        assert_eq!(app.row_labels(&row).len(), 1, "a second time takes it off");
     }
 
     #[test]

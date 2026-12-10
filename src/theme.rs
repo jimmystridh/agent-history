@@ -32,3 +32,17 @@ pub const MODAL_SETTINGS: Color = Color::Rgb(166, 227, 161);
 
 pub const HEADER_BG: Color = Color::Rgb(49, 50, 68);
 pub const HEADER_FG: Color = Color::Rgb(205, 214, 244);
+
+/// A Label's colour in the terminal palette.
+pub fn label_color(color: agent_history_lib::LabelColor) -> Color {
+    use agent_history_lib::LabelColor;
+    match color {
+        LabelColor::Orange => Color::Rgb(250, 179, 135),
+        LabelColor::Blue => Color::Rgb(137, 180, 250),
+        LabelColor::Green => Color::Rgb(166, 227, 161),
+        LabelColor::Purple => Color::Rgb(203, 166, 247),
+        LabelColor::Teal => Color::Rgb(148, 226, 213),
+        LabelColor::Pink => Color::Rgb(245, 194, 231),
+        LabelColor::Gray => MUTED,
+    }
+}
