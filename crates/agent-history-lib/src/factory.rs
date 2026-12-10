@@ -2,6 +2,7 @@
 
 use serde::Deserialize;
 use serde_json::Value;
+use std::collections::HashSet;
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -12,7 +13,7 @@ use crate::formatting::{parse_rfc3339_ms, single_line};
 use crate::harness::Harness;
 use crate::reader::{line_timestamp, ChatReader, ConversationMeta};
 use crate::session::SessionKind;
-use crate::transcript::{Part, Role, Transcript, TranscriptBuilder, TurnMeta};
+use crate::transcript::{ChildRef, Part, Role, ToolKind, Transcript, TranscriptBuilder, TurnMeta};
 
 /// Reader for Factory Droid sessions and missions stored under `~/.factory`.
 pub struct FactoryReader {
@@ -59,11 +60,14 @@ impl FactoryReader {
         Ok(out)
     }
 
+    /// Top-level sessions. A sub-agent or mission worker names the session
+    /// that started it and is a Child Session of it, unless that session is
+    /// gone.
     pub fn list_sessions(&self) -> Result<Vec<ConversationMeta>> {
         if !self.sessions_root.exists() {
             return Ok(vec![]);
         }
-        let mut list = Vec::new();
+        let mut list: Vec<(ConversationMeta, Option<String>)> = Vec::new();
         for entry in WalkDir::new(&self.sessions_root)
             .max_depth(2)
             .into_iter()
@@ -76,6 +80,7 @@ impl FactoryReader {
             let mut id = String::new();
             let mut cwd: Option<String> = None;
             let mut title: Option<String> = None;
+            let mut calling: Option<String> = None;
             let mut created_at: Option<i64> = None;
             let mut first_user: Option<String> = None;
             let mut has_data = false;
@@ -114,6 +119,13 @@ impl FactoryReader {
                                 .get("title")
                                 .and_then(|x| x.as_str())
                                 .map(|s| s.to_string());
+                        }
+                        if calling.is_none() {
+                            calling = v
+                                .get("callingSessionId")
+                                .and_then(|x| x.as_str())
+                                .filter(|parent| !parent.is_empty())
+                                .map(str::to_string);
                         }
                     }
                     if created_at.is_none() {
@@ -160,7 +172,7 @@ impl FactoryReader {
                 .as_deref()
                 .map(|s| single_line(s, 240))
                 .or_else(|| first_user.as_deref().map(|s| single_line(s, 240)));
-            list.push(ConversationMeta {
+            let meta = ConversationMeta {
                 id,
                 harness: Harness::Droid,
                 path: cwd,
@@ -173,9 +185,15 @@ impl FactoryReader {
                 archived: false,
                 git_branch: None,
                 model: None,
-            });
+            };
+            list.push((meta, calling));
         }
-        Ok(list)
+        let ids: HashSet<String> = list.iter().map(|(meta, _)| meta.id.clone()).collect();
+        Ok(list
+            .into_iter()
+            .filter(|(_, calling)| calling.as_ref().is_none_or(|parent| !ids.contains(parent)))
+            .map(|(meta, _)| meta)
+            .collect())
     }
 
     pub fn list_missions(&self) -> Result<Vec<ConversationMeta>> {
@@ -251,6 +269,7 @@ impl FactoryReader {
             }
         }
         apply_session_model(path, &mut transcript);
+        link_children(path, &mut transcript);
         Ok((meta, transcript))
     }
 
@@ -488,6 +507,55 @@ pub(crate) fn apply_session_model(session_jsonl: &Path, transcript: &mut Transcr
     }
 }
 
+/// Droid's `Task` results start with `session_id: <id>`, the sub-agent
+/// session it ran: link the call to that Child Session and drop the line
+/// from the output shown.
+fn link_children(session_jsonl: &Path, transcript: &mut Transcript) {
+    let calls = transcript
+        .turns
+        .iter_mut()
+        .flat_map(|turn| turn.parts.iter_mut())
+        .filter_map(|part| match part {
+            Part::ToolCall(call) if call.kind == ToolKind::SubAgent && call.child.is_none() => {
+                Some(call)
+            }
+            _ => None,
+        });
+    for call in calls {
+        let Some(output) = call.output.as_deref() else {
+            continue;
+        };
+        let (first, rest) = output.split_once('\n').unwrap_or((output, ""));
+        let Some(id) = first
+            .strip_prefix("session_id:")
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        else {
+            continue;
+        };
+        call.child = Some(ChildRef {
+            id: id.to_string(),
+            file: find_session_file(session_jsonl, id),
+        });
+        call.output = Some(rest.trim_start_matches('\n').to_string());
+    }
+}
+
+/// A sub-agent usually runs in its parent's directory; one started in
+/// another working directory lives under that directory's folder.
+fn find_session_file(beside: &Path, id: &str) -> Option<PathBuf> {
+    let name = format!("{id}.jsonl");
+    let sibling = beside.with_file_name(&name);
+    if sibling.exists() {
+        return Some(sibling);
+    }
+    fs::read_dir(beside.parent()?.parent()?)
+        .ok()?
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path().join(&name))
+        .find(|candidate| candidate.exists())
+}
+
 /// Read the model from a Factory session's sibling `<id>.settings.json` file.
 fn read_session_model(session_jsonl: &Path) -> Option<String> {
     let stem = session_jsonl.file_stem()?.to_str()?;
@@ -582,6 +650,84 @@ mod tests {
         assert_eq!(meta.custom_title.as_deref(), Some("My Droid Session"));
         let roles: Vec<Role> = transcript.turns.iter().map(|turn| turn.role).collect();
         assert_eq!(roles, vec![Role::User, Role::Assistant]);
+    }
+
+    fn write_lines(file: &Path, lines: &[&str]) {
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, lines.join("\n") + "\n").unwrap();
+    }
+
+    #[test]
+    fn sub_agents_are_child_sessions_of_the_session_that_started_them() {
+        let tmp = TempDir::new().unwrap();
+        let sessions = tmp.path().join("sessions");
+        let parent = sessions.join("-work-api").join("parent.jsonl");
+        write_lines(
+            &parent,
+            &[
+                r#"{"type":"session_start","id":"parent","cwd":"/work/api","title":"Fix retries"}"#,
+                r#"{"type":"message","id":"m1","timestamp":"2026-04-30T21:29:51.623Z","message":{"role":"user","content":[{"type":"text","text":"Fix the retries"}]}}"#,
+                r#"{"type":"message","id":"m2","timestamp":"2026-04-30T21:30:00.000Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"call_1","name":"Task","input":{"subagent_type":"worker","description":"Explore retries","prompt":"Look"}},{"type":"tool_use","id":"call_2","name":"Task","input":{"subagent_type":"worker","description":"Elsewhere","prompt":"Look"}}]}}"#,
+                r#"{"type":"message","id":"m3","timestamp":"2026-04-30T21:31:00.000Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_1","content":"session_id: child\n# Findings\nBackoff is fixed."},{"type":"tool_result","tool_use_id":"call_2","content":"session_id: elsewhere\nDone."}]}}"#,
+            ],
+        );
+        write_lines(
+            &sessions.join("-work-api").join("child.jsonl"),
+            &[
+                r#"{"type":"session_start","id":"child","cwd":"/work/api","title":"Worker: Explore retries","callingSessionId":"parent","callingToolUseId":"call_1"}"#,
+            ],
+        );
+        let elsewhere = sessions.join("-work-web").join("elsewhere.jsonl");
+        write_lines(
+            &elsewhere,
+            &[
+                r#"{"type":"session_start","id":"elsewhere","cwd":"/work/web","title":"Worker: Elsewhere","callingSessionId":"parent"}"#,
+            ],
+        );
+        write_lines(
+            &sessions.join("-work-api").join("orphan.jsonl"),
+            &[
+                r#"{"type":"session_start","id":"orphan","cwd":"/work/api","title":"Worker: parent gone","callingSessionId":"deleted"}"#,
+            ],
+        );
+
+        let mut listed: Vec<String> = FactoryReader::with_root(tmp.path().to_path_buf())
+            .list_sessions()
+            .unwrap()
+            .into_iter()
+            .map(|meta| meta.id)
+            .collect();
+        listed.sort();
+        assert_eq!(
+            listed,
+            ["orphan", "parent"],
+            "children are reached through their parent"
+        );
+
+        let (_, transcript) = FactoryReader::parse_session_file(&parent).unwrap();
+        let calls: Vec<&crate::transcript::ToolCall> = transcript
+            .turns
+            .iter()
+            .flat_map(|turn| turn.parts.iter().filter_map(Part::as_tool_call))
+            .collect();
+        let child = calls[0].child.as_ref().expect("linked to its child");
+        assert_eq!(child.id, "child");
+        assert_eq!(
+            child.file.as_deref(),
+            Some(sessions.join("-work-api").join("child.jsonl").as_path())
+        );
+        assert_eq!(
+            calls[0].output.as_deref(),
+            Some("# Findings\nBackoff is fixed.")
+        );
+        assert_eq!(
+            calls[1]
+                .child
+                .as_ref()
+                .and_then(|child| child.file.as_deref()),
+            Some(elsewhere.as_path()),
+            "found in another working directory's folder"
+        );
     }
 
     #[test]
