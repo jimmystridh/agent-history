@@ -199,7 +199,11 @@ pub struct SearchResultItem {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MatchSource {
-    Index,
+    /// The search index found the query's words.
+    Words,
+    /// The semantic index found the session close in meaning.
+    Meaning,
+    WordsAndMeaning,
     ToolOutput,
 }
 
@@ -209,6 +213,9 @@ pub struct SearchOutput {
     /// Matches found, before `--limit`.
     pub total: usize,
     pub results: Vec<SearchResultItem>,
+    /// A suggestion shown after the results.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
 }
 
 impl Formattable for SearchOutput {
@@ -224,8 +231,12 @@ impl Formattable for SearchOutput {
         );
         for result in &self.results {
             let archived = if result.archived { " [archived]" } else { "" };
+            let by_meaning = match result.source {
+                MatchSource::Meaning => " · similar in meaning",
+                _ => "",
+            };
             out.push_str(&format!(
-                "## [{}] {}{archived}\n\n",
+                "## [{}] {}{archived}{by_meaning}\n\n",
                 result.harness.badge(),
                 result.title
             ));
@@ -242,6 +253,9 @@ impl Formattable for SearchOutput {
                 "\n> {}\n\n",
                 emphasise(&result.snippet, &result.matches)
             ));
+        }
+        if let Some(hint) = &self.hint {
+            out.push_str(&format!("{hint}\n"));
         }
         Ok(out)
     }
@@ -387,6 +401,57 @@ pub struct LabelItem {
     pub name: String,
     pub color: String,
     pub sessions: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SemanticOutput {
+    /// What was just changed, if anything.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub change: Option<String>,
+    /// `on`, `off`, or `unavailable` (this build can't run the model).
+    pub status: String,
+    pub model: String,
+    pub download_bytes: u64,
+    /// Disk space the model and the semantic index take.
+    pub disk_bytes: u64,
+    /// Sessions and Passages embedded so far.
+    pub sessions: usize,
+    pub passages: usize,
+}
+
+impl Formattable for SemanticOutput {
+    fn format_markdown(&self) -> Result<String> {
+        let mut out = self
+            .change
+            .as_ref()
+            .map(|change| format!("{change}\n\n"))
+            .unwrap_or_default();
+        let megabytes = crate::commands::semantic::megabytes;
+        match self.status.as_str() {
+            "on" => out.push_str(&format!(
+                "Semantic search is on: searches also find sessions by meaning, in Swedish and English.\n\n\
+                 - Model: {} (runs on this machine; nothing is sent anywhere)\n\
+                 - Embedded: {} sessions ({} passages)\n\
+                 - Disk: {}\n\n\
+                 `ah semantic off` deletes the model and index.\n",
+                self.model,
+                self.sessions,
+                self.passages,
+                megabytes(self.disk_bytes)
+            )),
+            "off" => out.push_str(&format!(
+                "Semantic search is off.\n\n\
+                 `ah semantic on` downloads a {} model once and embeds your sessions on this \
+                 machine, so searches also find sessions by meaning, in Swedish and English. \
+                 Nothing is sent anywhere.\n",
+                megabytes(self.download_bytes)
+            )),
+            _ => out.push_str(
+                "Semantic search isn't available in this build of agent-history.\n",
+            ),
+        }
+        Ok(out)
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]

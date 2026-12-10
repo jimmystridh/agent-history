@@ -18,6 +18,11 @@ serde_toon_format = "0.1"
 anyhow = "1.0"
 chrono = { version = "0.4", features = ["serde"] }
 
+# Semantic search needs a prebuilt ONNX Runtime, which exists only for these
+# targets (ADR 0006); elsewhere it reports itself unavailable.
+[target.'cfg(any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_env = "gnu", any(target_arch = "x86_64", target_arch = "aarch64"))))'.dependencies]
+agent-history-lib = { path = "../agent-history-lib", features = ["semantic"] }
+
 [dev-dependencies]
 agent-history-lib = { path = "../agent-history-lib", features = ["fixtures"] }
 tempfile = "3"

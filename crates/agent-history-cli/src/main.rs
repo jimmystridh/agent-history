@@ -4,13 +4,14 @@ mod output;
 
 use std::io::IsTerminal;
 
-use agent_history_lib::{AgentHistory, Harness, IndexProgress, Settings};
+use agent_history_lib::semantic::DownloadProgress;
+use agent_history_lib::{AgentHistory, Harness, IndexProgress, SemanticSearch, Settings};
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 
 use commands::{
-    archive, duplicate, export, label, list, rename, repath, resume, search, show, star, transfer,
-    unarchive,
+    archive, duplicate, export, label, list, rename, repath, resume, search, semantic, show, star,
+    transfer, unarchive,
 };
 use output::{Formattable, OutputFormat};
 
@@ -62,8 +63,15 @@ enum Commands {
     /// Show a conversation's messages
     Show(show::ShowArgs),
 
-    /// Search conversations with the search index the desktop app and TUI share
+    /// Search conversations with the search index the desktop app and TUI
+    /// share, and by meaning when semantic search is on
     Search(search::SearchArgs),
+
+    /// Sessions closest in meaning to a session (needs semantic search on)
+    Similar(SimilarArgs),
+
+    /// Semantic search: show its state, or turn it on, off, or rebuild it
+    Semantic(semantic::SemanticArgs),
 
     /// Continue a session in its own agent: here, in a new terminal window,
     /// or print the command
@@ -107,17 +115,46 @@ enum Commands {
     Labels(label::LabelsArgs),
 }
 
+#[derive(clap::Args)]
+struct SimilarArgs {
+    /// Session ID to find similar sessions for
+    id: String,
+
+    /// Show at most this many results
+    #[arg(short = 'n', long, default_value_t = 20)]
+    limit: usize,
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
     let history = AgentHistory::new();
     let filter = cli.harness.map(Harness::from);
+    let semantic = SemanticSearch::for_history(&history);
 
     let output = match &cli.command {
         Commands::List(args) => list::execute(&history, filter, args)?.format(cli.format)?,
         Commands::Show(args) => show::execute(&history, filter, args)?.format(cli.format)?,
         Commands::Search(args) => {
-            search::execute(&history, filter, args, &search_progress())?.format(cli.format)?
+            search::execute(&history, &semantic, filter, args, &search_progress())?
+                .format(cli.format)?
         }
+        Commands::Similar(args) => search::similar(
+            &history,
+            &semantic,
+            filter,
+            &args.id,
+            args.limit,
+            &search_progress(),
+        )?
+        .format(cli.format)?,
+        Commands::Semantic(args) => semantic::execute(
+            &history,
+            &semantic,
+            args,
+            &search_progress(),
+            &download_progress(),
+        )?
+        .format(cli.format)?,
         Commands::Resume(args) => match resume::execute(&history, &Settings::discover(), args)? {
             resume::Resumed::Report(output) => output.format(cli.format)?,
             resume::Resumed::RunHere(command) => return resume::run_here(command),
@@ -152,6 +189,9 @@ fn search_progress() -> impl Fn(search::Progress) + Sync {
             search::Progress::Indexing(IndexProgress { done, total }) => {
                 ("Indexing sessions for search", done, total)
             }
+            search::Progress::Embedding(IndexProgress { done, total }) => {
+                ("Embedding sessions for semantic search", done, total)
+            }
             search::Progress::ScanningToolOutput { done, total } => {
                 ("Searching tool output", done, total)
             }
@@ -163,6 +203,26 @@ fn search_progress() -> impl Fn(search::Progress) + Sync {
             eprint!("\r\x1b[2K");
         } else if done % 25 == 0 {
             eprint!("\r\x1b[2K{step}: {done}/{total}");
+        }
+    }
+}
+
+/// Reports the model download on stderr, when it is a terminal.
+fn download_progress() -> impl Fn(DownloadProgress) {
+    let shown = std::io::stderr().is_terminal();
+    let last = std::cell::Cell::new(u64::MAX);
+    move |DownloadProgress { done, total }| {
+        if !shown || total == 0 {
+            return;
+        }
+        let megabytes = done / 1_000_000;
+        if done == total {
+            eprint!("\r\x1b[2K");
+        } else if megabytes != last.replace(megabytes) {
+            eprint!(
+                "\r\x1b[2KDownloading the semantic search model: {megabytes} of {} MB",
+                total / 1_000_000
+            );
         }
     }
 }

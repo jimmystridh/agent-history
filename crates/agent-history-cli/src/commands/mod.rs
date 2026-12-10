@@ -12,6 +12,7 @@ pub mod rename;
 pub mod repath;
 pub mod resume;
 pub mod search;
+pub mod semantic;
 pub mod show;
 pub mod star;
 pub mod transfer;

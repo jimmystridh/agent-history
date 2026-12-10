@@ -1,8 +1,10 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use agent_history_lib::semantic::{self, Meaning, SearchMode};
 use agent_history_lib::{
-    tool_output, AgentHistory, Harness, IndexProgress, SearchHit, SearchIndex,
+    tool_output, AgentHistory, FoundBy, Harness, IndexProgress, SearchHit, SearchIndex,
+    SemanticSearch,
 };
 use anyhow::{bail, Result};
 use clap::Args;
@@ -13,6 +15,7 @@ use crate::models::{MatchSource, SearchOutput, SearchResultItem};
 /// How far a search has come, for a progress line.
 pub enum Progress {
     Indexing(IndexProgress),
+    Embedding(IndexProgress),
     ScanningToolOutput { done: usize, total: usize },
 }
 
@@ -22,8 +25,18 @@ const INDEX_HITS: usize = 10_000;
 #[derive(Debug, Args)]
 pub struct SearchArgs {
     /// What to find: sessions containing every word of three or more
-    /// characters, in messages, thinking and tool calls (not tool output)
+    /// characters, in messages, thinking and tool calls (not tool output),
+    /// and, with semantic search on, sessions about it. Wrap it in double
+    /// quotes for its exact words only
     pub query: String,
+
+    /// Only sessions containing the words, even with semantic search on
+    #[arg(short = 'e', long, conflicts_with = "meaning")]
+    pub exact: bool,
+
+    /// Only sessions about the query, found by meaning (needs `ah semantic on`)
+    #[arg(short = 'm', long)]
+    pub meaning: bool,
 
     #[command(flatten)]
     pub selection: Selection,
@@ -38,19 +51,33 @@ pub struct SearchArgs {
     pub limit: usize,
 }
 
-/// Searches the shared search index (ADR 0004), bringing it up to date
-/// first; with `--tool-output`, also scans Tool call output.
+/// Searches the shared search index (ADR 0004) and, when semantic search is
+/// on, the semantic index (ADR 0006), bringing both up to date first; with
+/// `--tool-output`, also scans Tool call output.
 pub fn execute(
     history: &AgentHistory,
+    semantic: &SemanticSearch,
     harness: Option<Harness>,
     args: &SearchArgs,
     progress: &(dyn Fn(Progress) + Sync),
 ) -> Result<SearchOutput> {
     let query = args.query.trim();
+    let meaning_on = semantic.is_on();
+    if args.meaning && !meaning_on {
+        bail!("Semantic search is off; turn it on with `ah semantic on`");
+    }
+    let mode = if args.exact {
+        SearchMode::Words
+    } else if args.meaning {
+        SearchMode::Meaning
+    } else {
+        SearchMode::Both
+    };
+    let uses_meaning = meaning_on && mode != SearchMode::Words;
     let indexable = query
         .split_whitespace()
         .any(|word| word.chars().count() >= SearchIndex::MIN_TERM_CHARS);
-    if !indexable && !(args.tool_output && !query.is_empty()) {
+    if query.is_empty() || (!indexable && !uses_meaning && !args.tool_output) {
         bail!(
             "Search words need at least {} characters (or add --tool-output)",
             SearchIndex::MIN_TERM_CHARS
@@ -62,20 +89,38 @@ pub fn execute(
         .map(|listed| ((listed.meta.harness, listed.meta.id.as_str()), listed))
         .collect();
 
+    let mut everything = history.list_sessions(None);
+    everything.extend(history.list_archived_sessions(None));
     let mut hits: Vec<(SearchHit, MatchSource)> = Vec::new();
-    if indexable {
+    if indexable || uses_meaning {
         let index = SearchIndex::open_for(history)?;
-        let mut everything = history.list_sessions(None);
-        everything.extend(history.list_archived_sessions(None));
         index.sync(history, &everything, |done| {
             progress(Progress::Indexing(done))
         })?;
+        let semantic_index = if uses_meaning {
+            Some(sync_semantic(history, semantic, &everything, progress)?)
+        } else {
+            None
+        };
+        let mut embedder = match &semantic_index {
+            Some(_) => Some(semantic.load_embedder()?),
+            None => None,
+        };
+        let meaning = semantic_index
+            .as_ref()
+            .zip(embedder.as_mut())
+            .map(|(index, embedder)| Meaning {
+                index,
+                embedder: embedder.as_mut(),
+            });
+        let keep = |harness: Harness, id: &str| by_key.contains_key(&(harness, id));
         hits.extend(
-            index
-                .search(query, INDEX_HITS)?
+            semantic::hybrid::search(&index, meaning, query, mode, INDEX_HITS, Some(&keep))?
                 .into_iter()
-                .filter(|hit| by_key.contains_key(&(hit.harness, hit.id.as_str())))
-                .map(|hit| (hit, MatchSource::Index)),
+                .map(|hit| {
+                    let source = MatchSource::from(hit.found_by);
+                    (hit, source)
+                }),
         );
     }
     if args.tool_output {
@@ -95,10 +140,77 @@ pub fn execute(
         );
     }
 
-    let total = hits.len();
-    let results = hits
-        .into_iter()
-        .take(args.limit)
+    Ok(SearchOutput {
+        query: query.to_string(),
+        total: hits.len(),
+        results: results(hits, &by_key, args.limit),
+        hint: semantic_hint(semantic, mode),
+    })
+}
+
+/// Sessions closest in meaning to the session `id`, from the semantic index.
+pub fn similar(
+    history: &AgentHistory,
+    semantic: &SemanticSearch,
+    harness: Option<Harness>,
+    id: &str,
+    limit: usize,
+    progress: &(dyn Fn(Progress) + Sync),
+) -> Result<SearchOutput> {
+    if !semantic.is_on() {
+        bail!("Semantic search is off; turn it on with `ah semantic on`");
+    }
+    let meta = super::find_session(history, id)?;
+    let mut everything = history.list_sessions(None);
+    everything.extend(history.list_archived_sessions(None));
+    let index = sync_semantic(history, semantic, &everything, progress)?;
+    let selected = select(history, harness, &Selection::default());
+    let by_key: HashMap<(Harness, &str), &Listed> = selected
+        .iter()
+        .map(|listed| ((listed.meta.harness, listed.meta.id.as_str()), listed))
+        .collect();
+    let hits: Vec<(SearchHit, MatchSource)> =
+        semantic::hybrid::meaning_hits(index.similar(meta.harness, &meta.id, INDEX_HITS)?)
+            .into_iter()
+            .filter(|hit| by_key.contains_key(&(hit.harness, hit.id.as_str())))
+            .map(|hit| (hit, MatchSource::Meaning))
+            .collect();
+    Ok(SearchOutput {
+        query: format!("similar to {}", super::session_title(history, &meta)),
+        total: hits.len(),
+        results: results(hits, &by_key, limit),
+        hint: None,
+    })
+}
+
+/// Opens the semantic index and embeds new and changed Sessions. Another
+/// frontend already doing so is left to it; the index answers with what it
+/// has so far.
+pub fn sync_semantic(
+    history: &AgentHistory,
+    semantic: &SemanticSearch,
+    sessions: &[agent_history_lib::ConversationMeta],
+    progress: &(dyn Fn(Progress) + Sync),
+) -> Result<semantic::SemanticIndex> {
+    let index = semantic.open_index()?;
+    let mut embedder = semantic.load_embedder()?;
+    index.sync(
+        history,
+        sessions,
+        embedder.as_mut(),
+        |done| progress(Progress::Embedding(done)),
+        &Default::default(),
+    )?;
+    Ok(index)
+}
+
+fn results(
+    hits: Vec<(SearchHit, MatchSource)>,
+    by_key: &HashMap<(Harness, &str), &Listed>,
+    limit: usize,
+) -> Vec<SearchResultItem> {
+    hits.into_iter()
+        .take(limit)
         .map(|(hit, source)| {
             let listed = by_key[&(hit.harness, hit.id.as_str())];
             SearchResultItem {
@@ -118,12 +230,27 @@ pub fn execute(
                     .collect(),
             }
         })
-        .collect();
-    Ok(SearchOutput {
-        query: query.to_string(),
-        total,
-        results,
-    })
+        .collect()
+}
+
+/// Points out semantic search where it could have helped.
+fn semantic_hint(semantic: &SemanticSearch, mode: SearchMode) -> Option<String> {
+    (mode != SearchMode::Words && semantic.status() == agent_history_lib::SemanticStatus::Off).then(
+        || {
+            "Tip: `ah semantic on` also finds sessions by meaning, in Swedish and English"
+                .to_string()
+        },
+    )
+}
+
+impl From<FoundBy> for MatchSource {
+    fn from(found_by: FoundBy) -> Self {
+        match found_by {
+            FoundBy::Words => MatchSource::Words,
+            FoundBy::Meaning => MatchSource::Meaning,
+            FoundBy::Both => MatchSource::WordsAndMeaning,
+        }
+    }
 }
 
 /// The first Tool call output match in each of `sessions`, in their order,
@@ -174,9 +301,19 @@ mod tests {
         AgentHistory::with_roots(build_fixture_home(home, 1_790_000_000_000).unwrap())
     }
 
+    fn off(history: &AgentHistory) -> SemanticSearch {
+        SemanticSearch::new(history.data_dir())
+    }
+
+    fn on(history: &AgentHistory) -> SemanticSearch {
+        SemanticSearch::with_stand_in_model(history.data_dir())
+    }
+
     fn search(query: &str) -> SearchArgs {
         SearchArgs {
             query: query.to_string(),
+            exact: false,
+            meaning: false,
             selection: Selection::default(),
             tool_output: false,
             limit: 50,
@@ -212,14 +349,14 @@ mod tests {
         let history = history(home.path());
         let (id, word) = word_in_a_prompt(&history);
 
-        let found = execute(&history, None, &search(&word), &|_| {}).unwrap();
+        let found = execute(&history, &off(&history), None, &search(&word), &|_| {}).unwrap();
 
         let hit = found
             .results
             .iter()
             .find(|hit| hit.id == id)
             .expect("the session with the word is found");
-        assert_eq!(hit.source, MatchSource::Index);
+        assert_eq!(hit.source, MatchSource::Words);
         let [start, end] = hit.matches[0];
         assert!(hit.snippet[start..end].eq_ignore_ascii_case(&word));
         assert!(history.data_dir().join("search.sqlite").exists());
@@ -234,24 +371,30 @@ mod tests {
 
         let mut starred_only = search(&word);
         starred_only.selection.starred = true;
-        assert!(execute(&history, None, &starred_only, &|_| {})
-            .unwrap()
-            .results
-            .is_empty());
+        assert!(
+            execute(&history, &off(&history), None, &starred_only, &|_| {})
+                .unwrap()
+                .results
+                .is_empty()
+        );
 
         history.stars().set(meta.harness, &id, true).unwrap();
-        let found = execute(&history, None, &starred_only, &|_| {}).unwrap();
+        let found = execute(&history, &off(&history), None, &starred_only, &|_| {}).unwrap();
         assert_eq!(
             found.results.iter().map(|hit| &hit.id).collect::<Vec<_>>(),
             [&id]
         );
-        assert!(
-            execute(&history, Some(Harness::Codex), &search(&word), &|_| {})
-                .unwrap()
-                .results
-                .iter()
-                .all(|hit| hit.harness == Harness::Codex)
-        );
+        assert!(execute(
+            &history,
+            &off(&history),
+            Some(Harness::Codex),
+            &search(&word),
+            &|_| {}
+        )
+        .unwrap()
+        .results
+        .iter()
+        .all(|hit| hit.harness == Harness::Codex));
     }
 
     #[test]
@@ -274,11 +417,11 @@ mod tests {
 
         let mut with_output = search(&phrase);
         with_output.tool_output = true;
-        let found = execute(&history, None, &with_output, &|_| {}).unwrap();
+        let found = execute(&history, &off(&history), None, &with_output, &|_| {}).unwrap();
         assert!(found.results.iter().any(|hit| hit.id == meta.id));
 
         let short = search("ab");
-        assert!(execute(&history, None, &short, &|_| {}).is_err());
+        assert!(execute(&history, &off(&history), None, &short, &|_| {}).is_err());
     }
 
     #[test]
@@ -287,8 +430,72 @@ mod tests {
         let history = history(home.path());
         let mut args = search("the");
         args.limit = 1;
-        let found = execute(&history, None, &args, &|_| {}).unwrap();
+        let found = execute(&history, &off(&history), None, &args, &|_| {}).unwrap();
         assert_eq!(found.results.len(), 1);
         assert!(found.total > 1, "{}", found.total);
+    }
+
+    #[test]
+    fn with_semantic_search_on_results_merge_words_and_meaning() {
+        let home = tempfile::tempdir().unwrap();
+        let history = history(home.path());
+        let (id, word) = word_in_a_prompt(&history);
+        let semantic = on(&history);
+
+        let found = execute(&history, &semantic, None, &search(&word), &|_| {}).unwrap();
+        let hit = found.results.iter().find(|hit| hit.id == id).unwrap();
+        assert_eq!(hit.source, MatchSource::WordsAndMeaning);
+        assert!(found.hint.is_none());
+        assert!(semantic.index_path().exists());
+
+        let mut exact = search(&word);
+        exact.exact = true;
+        let words_only = execute(&history, &semantic, None, &exact, &|_| {}).unwrap();
+        assert!(words_only
+            .results
+            .iter()
+            .all(|hit| hit.source == MatchSource::Words));
+
+        let mut meaning = search(&word);
+        meaning.meaning = true;
+        let by_meaning = execute(&history, &semantic, None, &meaning, &|_| {}).unwrap();
+        assert!(by_meaning
+            .results
+            .iter()
+            .all(|hit| hit.source == MatchSource::Meaning));
+    }
+
+    #[test]
+    fn meaning_search_needs_semantic_search_on_and_the_off_state_hints_at_it() {
+        let home = tempfile::tempdir().unwrap();
+        let history = history(home.path());
+        let (_, word) = word_in_a_prompt(&history);
+
+        let mut meaning = search(&word);
+        meaning.meaning = true;
+        let refused = execute(&history, &off(&history), None, &meaning, &|_| {});
+        assert!(refused.unwrap_err().to_string().contains("ah semantic on"));
+
+        let found = execute(&history, &off(&history), None, &search(&word), &|_| {}).unwrap();
+        assert_eq!(
+            found.hint.is_some(),
+            SemanticSearch::AVAILABLE,
+            "the tip shows only where semantic search could run"
+        );
+    }
+
+    #[test]
+    fn similar_lists_other_sessions_by_meaning() {
+        let home = tempfile::tempdir().unwrap();
+        let history = history(home.path());
+        let (id, _) = word_in_a_prompt(&history);
+
+        let found = similar(&history, &on(&history), None, &id, 5, &|_| {}).unwrap();
+
+        assert!(!found.results.is_empty());
+        assert!(found.results.len() <= 5);
+        assert!(found.results.iter().all(|hit| hit.id != id));
+        assert!(found.query.starts_with("similar to "));
+        assert!(similar(&history, &off(&history), None, &id, 5, &|_| {}).is_err());
     }
 }
