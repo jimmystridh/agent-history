@@ -64,6 +64,19 @@ impl AgentHistory {
         }
     }
 
+    /// The app that has this Session open right now and would make changes
+    /// to it be refused, such as a Codex CLI still running it in a terminal.
+    pub fn open_in(&self, meta: &ConversationMeta) -> Option<&'static str> {
+        match meta.harness {
+            Harness::Codex => self
+                .codex_writer()
+                .is_open(&meta.id)
+                .unwrap_or(false)
+                .then_some("Codex"),
+            _ => None,
+        }
+    }
+
     pub fn supports(&self, meta: &ConversationMeta, operation: SessionOperation) -> bool {
         let writable = matches!(meta.harness, Harness::Claude | Harness::Codex);
         let archived = self.is_archived(meta);

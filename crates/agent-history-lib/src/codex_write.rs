@@ -251,6 +251,19 @@ impl CodexWriter {
         })
     }
 
+    /// Whether Codex has the thread, or a Child Session that moves with it,
+    /// open now, so changes to it would be refused.
+    pub fn is_open(&self, id: &str) -> Result<bool> {
+        for thread in self.family(id)? {
+            match self.lock(&thread) {
+                Ok(_) => {}
+                Err(HistoryError::SessionOpen(_)) => return Ok(true),
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(false)
+    }
+
     fn lock(&self, id: &str) -> Result<Option<File>> {
         let path = self.home.writer_lock(id);
         if !path.exists() {
@@ -599,6 +612,35 @@ mod tests {
         let error = f.writer.rename(ID, "x").expect_err("locked");
         assert!(matches!(error, HistoryError::SessionOpen("Codex")));
         assert!(read_thread(&f.home, ID).expect("row").name.is_none());
+    }
+
+    #[test]
+    fn reports_threads_codex_has_open_including_through_children() {
+        let f = fixture();
+        insert_thread(&f.conn, "child", &f.rollout, "/old", "sub");
+        f.conn
+            .execute(
+                "INSERT INTO thread_spawn_edges VALUES (?1, 'child', 'done')",
+                [ID],
+            )
+            .expect("edge");
+        assert!(!f.writer.is_open(ID).expect("check"), "no lock files yet");
+
+        let lock_path = f.home.writer_lock("child");
+        fs::create_dir_all(lock_path.parent().expect("lock dir")).expect("mkdir");
+        let held = File::create(&lock_path).expect("lock file");
+        held.lock_exclusive().expect("hold lock");
+        assert!(
+            f.writer.is_open(ID).expect("check"),
+            "a held Child Session blocks the parent"
+        );
+
+        FileExt::unlock(&held).expect("release");
+        assert!(!f.writer.is_open(ID).expect("check"), "released");
+        assert!(
+            f.writer.archive(ID).is_ok(),
+            "checking never leaves a lock behind"
+        );
     }
 
     #[test]
