@@ -19,6 +19,7 @@ use crate::workers::{ActionOutcome, Message, SearchRequest, Workers};
 /// The sidebar re-sorts only after this long without pointer or keys on it.
 pub const SIDEBAR_IDLE_SECONDS: f64 = 2.0;
 const TOAST_SECONDS: f64 = 4.0;
+const FAILED_TOAST_SECONDS: f64 = 10.0;
 /// Diffs up to this many changed lines start expanded.
 const OPEN_DIFF_LINES: usize = 40;
 const SETTINGS_SECTION: &str = "desktop";
@@ -288,6 +289,22 @@ impl App {
         }
     }
 
+    /// Re-reads the session list in place of the catalog worker, which
+    /// headless tests run without.
+    #[cfg(test)]
+    pub fn reload_catalog_now(&mut self) {
+        let entries = catalog::load(
+            self.history(),
+            &ProjectResolver::new(),
+            &mut catalog::PreviewCache::default(),
+            self.scope,
+        );
+        self.apply(Message::Catalog {
+            scope: self.scope,
+            entries,
+        });
+    }
+
     // ----- background results -----
 
     /// Applies everything the workers sent. Returns whether state changed.
@@ -306,6 +323,7 @@ impl App {
                     return false;
                 }
                 let first_load = !self.catalog.is_loaded();
+                let selected_at = self.selected_position();
                 let changed = self.catalog.merge(entries);
                 if first_load || !self.sidebar_is_busy() {
                     self.catalog.resort();
@@ -314,6 +332,13 @@ impl App {
                     self.rebuild_items();
                 }
                 self.refresh_open_meta();
+                if self
+                    .selected
+                    .as_ref()
+                    .is_some_and(|key| self.catalog.get(key).is_none())
+                {
+                    self.select_in_place_of_gone(selected_at);
+                }
                 if let Some(key) = self.pending_select.take() {
                     if self.catalog.get(&key).is_some() {
                         self.select(key);
@@ -429,6 +454,35 @@ impl App {
         self.items = self
             .catalog
             .items(self.mode, self.filter, &self.collapsed, self.now_ms());
+    }
+
+    fn session_keys(&self) -> impl Iterator<Item = &SessionKey> {
+        self.items.iter().filter_map(|item| match item {
+            SidebarItem::Session(key) => Some(key),
+            SidebarItem::Group { .. } => None,
+        })
+    }
+
+    fn selected_position(&self) -> Option<usize> {
+        let selected = self.selected.as_ref()?;
+        self.session_keys().position(|key| key == selected)
+    }
+
+    /// The selected Session left the list (archived, restored or deleted,
+    /// here or elsewhere): open the row that took its place, or nothing.
+    fn select_in_place_of_gone(&mut self, position: Option<usize>) {
+        let keys: Vec<SessionKey> = self.session_keys().cloned().collect();
+        let replacement = position
+            .and_then(|at| keys.get(at.min(keys.len().saturating_sub(1))))
+            .or(keys.first())
+            .cloned();
+        match replacement {
+            Some(key) => self.select(key),
+            None => {
+                self.selected = None;
+                self.open = None;
+            }
+        }
     }
 
     fn first_visible(&self) -> Option<SessionKey> {
@@ -734,7 +788,12 @@ impl App {
             title: title.to_string(),
             detail,
             failed,
-            until: self.clock + TOAST_SECONDS,
+            until: self.clock
+                + if failed {
+                    FAILED_TOAST_SECONDS
+                } else {
+                    TOAST_SECONDS
+                },
         });
     }
 

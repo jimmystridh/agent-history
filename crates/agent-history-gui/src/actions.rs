@@ -13,12 +13,36 @@ use crate::terminal::Terminal;
 use crate::workers::ActionOutcome;
 
 pub fn open_session_menu(s: &mut App, key: &SessionKey, anchor: PopupAnchor, tx: &mut Tx) {
-    let Some(entry) = s.catalog.get(key) else {
+    let Some(menu) = session_menu(s, key) else {
         return;
     };
-    let meta = entry.meta.clone();
+    let key = key.clone();
+    tx.popup_menu(menu, anchor, move |s: &mut App, picked, tx| {
+        if let Some(picked) = picked {
+            perform(s, &key, picked, tx);
+        }
+    });
+}
+
+/// The actions the Session supports. While another app has it open, the
+/// ones that change it are greyed out under a line saying which app.
+fn session_menu(s: &App, key: &SessionKey) -> Option<PopupMenu> {
+    let meta = s.catalog.get(key)?.meta.clone();
     let supports = |operation| s.history().supports(&meta, operation);
+    let blocked_by = s.history().open_in(&meta);
+    let change = |id: &str, label: &str| PopupItem::new(id, label).enabled(blocked_by.is_none());
     let mut menu = PopupMenu::new();
+    if let Some(app) = blocked_by {
+        menu = menu
+            .item(
+                PopupItem::new(
+                    "open-elsewhere",
+                    format!("Open in {app}: close it there to change it"),
+                )
+                .enabled(false),
+            )
+            .separator();
+    }
     if supports(SessionOperation::Resume) {
         let terminals = Terminal::ALL
             .into_iter()
@@ -37,13 +61,13 @@ pub fn open_session_menu(s: &mut App, key: &SessionKey, anchor: PopupAnchor, tx:
         menu = menu.separator();
     }
     if supports(SessionOperation::Rename) {
-        menu = menu.item(PopupItem::new("rename", "Rename…"));
+        menu = menu.item(change("rename", "Rename…"));
     }
     if supports(SessionOperation::Duplicate) {
-        menu = menu.item(PopupItem::new("duplicate", "Duplicate"));
+        menu = menu.item(change("duplicate", "Duplicate"));
     }
     if supports(SessionOperation::Repath) {
-        menu = menu.item(PopupItem::new("repath", "Move to directory…"));
+        menu = menu.item(change("repath", "Move to directory…"));
     }
     if supports(SessionOperation::Transfer) {
         let targets = transfer_targets(meta.harness).map(|harness| {
@@ -52,24 +76,19 @@ pub fn open_session_menu(s: &mut App, key: &SessionKey, anchor: PopupAnchor, tx:
         menu = menu.submenu("Copy to", PopupMenu::new().items(targets));
     }
     if supports(SessionOperation::Archive) {
-        menu = menu.separator().item(PopupItem::new("archive", "Archive"));
+        menu = menu.separator().item(change("archive", "Archive"));
     }
     if supports(SessionOperation::Unarchive) {
         menu = menu
             .separator()
-            .item(PopupItem::new("unarchive", "Restore from archive"));
+            .item(change("unarchive", "Restore from archive"));
     }
     menu = menu
         .separator()
         .item(PopupItem::new("export", "Export as HTML"))
         .item(PopupItem::new("reveal", "Show in Finder"))
         .item(PopupItem::new("copy-id", "Copy session ID"));
-    let key = key.clone();
-    tx.popup_menu(menu, anchor, move |s: &mut App, picked, tx| {
-        if let Some(picked) = picked {
-            perform(s, &key, picked, tx);
-        }
-    });
+    Some(menu)
 }
 
 fn transfer_targets(source: Harness) -> impl Iterator<Item = Harness> {
@@ -439,6 +458,53 @@ mod tests {
             archived.iter().any(|m| m.id == key.id),
             "and show up in the archive"
         );
+    }
+
+    #[test]
+    fn archiving_the_open_session_opens_its_neighbour() {
+        let mut rt = demo();
+        let key = key_titled(&rt, "Fix flaky webhook signature test");
+        let chosen = key.clone();
+        rt.update(move |s, _| s.select(chosen));
+
+        act(&mut rt, &key, "archive");
+        outcome(&mut rt);
+        rt.update(|s, _| s.reload_catalog_now());
+
+        let open = rt.state.open.as_ref().map(|open| open.key.clone());
+        assert!(open.is_some(), "another session opens in its place");
+        assert_ne!(open, Some(key), "the archived session is no longer shown");
+        assert_eq!(rt.state.selected, open, "and is the one selected");
+    }
+
+    #[test]
+    fn sessions_open_in_codex_offer_no_changes() {
+        let rt = demo();
+        let key = key_titled(&rt, "Fix flaky webhook signature test");
+        let enabled = |rt: &Runtime<App>, id: &str| {
+            session_menu(&rt.state, &key)
+                .expect("menu")
+                .find(id)
+                .map(|item| item.is_enabled())
+        };
+        assert_eq!(enabled(&rt, "archive"), Some(true));
+        assert_eq!(enabled(&rt, "open-elsewhere"), None);
+
+        let lock = rt
+            .state
+            .roots
+            .codex_home
+            .join("thread-writer-locks")
+            .join(format!("{}.lock", key.id));
+        std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+        let held = std::fs::File::create(&lock).unwrap();
+        fs2::FileExt::lock_exclusive(&held).unwrap();
+
+        for change in ["rename", "duplicate", "repath", "archive"] {
+            assert_eq!(enabled(&rt, change), Some(false), "{change} while open");
+        }
+        assert_eq!(enabled(&rt, "open-elsewhere"), Some(false), "says why");
+        assert_eq!(enabled(&rt, "export"), Some(true), "reading still works");
     }
 
     #[test]
