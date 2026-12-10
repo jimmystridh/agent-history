@@ -271,13 +271,19 @@ impl Catalog {
         filter: Option<Harness>,
         collapsed: &HashSet<String>,
         now_ms: i64,
+        starred: Option<&HashSet<SessionKey>>,
     ) -> Vec<SidebarItem> {
         let visible = self
             .entries()
             .filter(|entry| filter.is_none_or(|harness| entry.meta.harness == harness));
         let mut groups: Vec<(String, String, Vec<SessionKey>)> = Vec::new();
         let mut group_index: HashMap<String, usize> = HashMap::new();
+        let mut stars = (STARRED_GROUP.to_string(), "Starred".to_string(), Vec::new());
         for entry in visible {
+            if starred.is_some_and(|starred| starred.contains(&entry.key())) {
+                stars.2.push(entry.key());
+                continue;
+            }
             let (key, title) = match mode {
                 SidebarMode::ByProject => project_group(&entry.project),
                 SidebarMode::ByDate => date_group(entry.time_ms(self.order_by), now_ms),
@@ -290,6 +296,9 @@ impl Catalog {
         }
         if mode == SidebarMode::ByDate {
             groups.sort_by_key(|(key, _, _)| DATE_GROUPS.iter().position(|(k, _)| k == key));
+        }
+        if !stars.2.is_empty() {
+            groups.insert(0, stars);
         }
         let mut items = Vec::new();
         for (key, title, sessions) in groups {
@@ -347,6 +356,10 @@ fn project_group(project: &Project) -> (String, String) {
     };
     (key, project.name())
 }
+
+/// The group key of the Starred section, kept apart from Project paths
+/// (always absolute) and date keys.
+const STARRED_GROUP: &str = "starred";
 
 const DATE_GROUPS: [(&str, &str); 5] = [
     ("today", "Today"),
@@ -612,7 +625,7 @@ mod tests {
 
         assert_eq!(shown(&catalog), ["new-and-quiet", "old-but-busy"]);
         let groups: Vec<String> = catalog
-            .items(SidebarMode::ByDate, None, &HashSet::new(), now)
+            .items(SidebarMode::ByDate, None, &HashSet::new(), now, None)
             .into_iter()
             .filter_map(|item| match item {
                 SidebarItem::Group { title, .. } => Some(title),
@@ -643,7 +656,7 @@ mod tests {
             entry("b", "/p", 200),
         ]);
         let collapsed: HashSet<String> = ["/q".to_string()].into();
-        let items = catalog.items(SidebarMode::ByProject, None, &collapsed, 1000);
+        let items = catalog.items(SidebarMode::ByProject, None, &collapsed, 1000, None);
         let keys: Vec<String> = items.iter().map(SidebarItem::key).collect();
         assert_eq!(
             keys,
@@ -662,6 +675,53 @@ mod tests {
                 harness: Harness::Claude,
                 id: "b".into()
             })
+        );
+    }
+
+    #[test]
+    fn starred_sessions_lead_in_their_own_group() {
+        let mut catalog = Catalog::default();
+        catalog.merge(vec![
+            entry("a", "/p", 300),
+            entry("s1", "/p", 250),
+            entry("b", "/q", 200),
+            entry("s2", "/q", 400),
+        ]);
+        let starred: HashSet<SessionKey> = ["s1", "s2"]
+            .map(|id| SessionKey {
+                harness: Harness::Claude,
+                id: id.into(),
+            })
+            .into();
+        let keys = |starred: Option<&HashSet<SessionKey>>| -> Vec<String> {
+            catalog
+                .items(SidebarMode::ByProject, None, &HashSet::new(), 1000, starred)
+                .iter()
+                .map(SidebarItem::key)
+                .collect()
+        };
+        assert_eq!(
+            keys(Some(&starred)),
+            [
+                "group/starred",
+                "session/CC/s2",
+                "session/CC/s1",
+                "group//p",
+                "session/CC/a",
+                "group//q",
+                "session/CC/b",
+            ],
+            "newest first, and only there"
+        );
+        assert_eq!(
+            keys(None).len(),
+            6,
+            "no Starred group outside the live list"
+        );
+        assert_eq!(
+            keys(Some(&HashSet::new()))[0],
+            "group//q",
+            "absent when nothing is starred"
         );
     }
 

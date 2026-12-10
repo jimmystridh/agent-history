@@ -97,8 +97,16 @@ fn on_key(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
         actions::archive_selected(s, tx);
         return true;
     }
+    if event.is_command('d') {
+        actions::star_selected(s);
+        return true;
+    }
     if tx.text_focused() || s.palette.is_some() || s.dialog.is_some() {
         return false;
+    }
+    if event.is_command('z') && s.toasts.iter().any(|toast| toast.undo.is_some()) {
+        actions::undo(s, None);
+        return true;
     }
     let forward = match &event.key {
         Key::Down => true,

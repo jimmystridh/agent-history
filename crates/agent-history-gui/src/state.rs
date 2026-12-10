@@ -19,7 +19,8 @@ use crate::workers::{ActionOutcome, Message, SearchRequest, Workers};
 /// The sidebar re-sorts only after this long without pointer or keys on it.
 pub const SIDEBAR_IDLE_SECONDS: f64 = 2.0;
 const TOAST_SECONDS: f64 = 4.0;
-const FAILED_TOAST_SECONDS: f64 = 10.0;
+/// Failures, and toasts with an Undo button, stay up longer.
+const LONG_TOAST_SECONDS: f64 = 10.0;
 /// Diffs up to this many changed lines start expanded.
 const OPEN_DIFF_LINES: usize = 40;
 const SETTINGS_SECTION: &str = "desktop";
@@ -148,6 +149,17 @@ pub struct Toast {
     pub detail: Option<String>,
     pub failed: bool,
     pub until: f64,
+    pub undo: Option<Undo>,
+}
+
+/// What a toast's Undo button does: the reverse of the archive or restore
+/// it reports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Undo {
+    pub key: SessionKey,
+    pub title: String,
+    /// The scope the Session is in now, to find it there.
+    pub from: SessionScope,
 }
 
 pub enum IndexStatus {
@@ -185,6 +197,9 @@ pub struct App {
     pub dialog: Option<Dialog>,
     pub toasts: Vec<Toast>,
     next_toast: u64,
+    pub stars: HashSet<SessionKey>,
+    /// The row under the pointer, and the app that has it open, if any.
+    pub hovered: Option<(SessionKey, Option<&'static str>)>,
     pub theme: Theme,
     /// Whether search also reads Tool call output (ADR 0004: opt-in).
     pub search_tool_output: bool,
@@ -220,6 +235,7 @@ impl App {
         let scope = SessionScope::Live;
         let mode = SidebarMode::from_setting(&text("sidebar_mode"));
         let recent_order = RecentOrder::from_setting(&text("recent_order"));
+        let stars = star_keys(&history);
         Self {
             workers: Workers::start(history, &roots, scope, background),
             roots,
@@ -244,6 +260,8 @@ impl App {
             dialog: None,
             toasts: Vec::new(),
             next_toast: 0,
+            stars,
+            hovered: None,
             theme: Theme::from_setting(&text("theme")),
             search_tool_output: section
                 .get("search_tool_output")
@@ -299,9 +317,11 @@ impl App {
             &mut catalog::PreviewCache::default(),
             self.scope,
         );
+        let stars = star_keys(self.history());
         self.apply(Message::Catalog {
             scope: self.scope,
             entries,
+            stars,
         });
     }
 
@@ -318,17 +338,23 @@ impl App {
 
     fn apply(&mut self, message: Message) -> bool {
         match message {
-            Message::Catalog { scope, entries } => {
+            Message::Catalog {
+                scope,
+                entries,
+                stars,
+            } => {
                 if scope != self.scope {
                     return false;
                 }
+                let stars_changed = stars != self.stars;
+                self.stars = stars;
                 let first_load = !self.catalog.is_loaded();
                 let selected_at = self.selected_position();
                 let changed = self.catalog.merge(entries);
                 if first_load || !self.sidebar_is_busy() {
                     self.catalog.resort();
                 }
-                if changed || first_load {
+                if changed || first_load || stars_changed {
                     self.rebuild_items();
                 }
                 self.refresh_open_meta();
@@ -426,6 +452,10 @@ impl App {
             },
             Message::ActionDone(outcome) => {
                 self.toast(&outcome.message, outcome.detail.clone(), outcome.failed);
+                if let (Some(undo), Some(toast)) = (&outcome.undo, self.toasts.last_mut()) {
+                    toast.undo = Some(undo.clone());
+                    toast.until = self.clock + LONG_TOAST_SECONDS;
+                }
                 if outcome.refresh {
                     self.workers.refresh_catalog(self.scope);
                 }
@@ -451,9 +481,13 @@ impl App {
     }
 
     pub fn rebuild_items(&mut self) {
-        self.items = self
-            .catalog
-            .items(self.mode, self.filter, &self.collapsed, self.now_ms());
+        self.items = self.catalog.items(
+            self.mode,
+            self.filter,
+            &self.collapsed,
+            self.now_ms(),
+            (self.scope == SessionScope::Live).then_some(&self.stars),
+        );
     }
 
     fn session_keys(&self) -> impl Iterator<Item = &SessionKey> {
@@ -790,11 +824,72 @@ impl App {
             failed,
             until: self.clock
                 + if failed {
-                    FAILED_TOAST_SECONDS
+                    LONG_TOAST_SECONDS
                 } else {
                     TOAST_SECONDS
                 },
+            undo: None,
         });
+    }
+
+    /// The Undo toast `id` offers, or the newest one's, taken off its toast.
+    pub fn take_undo(&mut self, id: Option<u64>) -> Option<Undo> {
+        let toast = self
+            .toasts
+            .iter_mut()
+            .rev()
+            .find(|t| t.undo.is_some() && id.is_none_or(|id| t.id == id))?;
+        toast.until = self.clock;
+        toast.undo.take()
+    }
+
+    // ----- stars -----
+
+    pub fn is_starred(&self, key: &SessionKey) -> bool {
+        self.stars.contains(key)
+    }
+
+    pub fn toggle_star(&mut self, key: &SessionKey) {
+        let starred = !self.is_starred(key);
+        match self.history().stars().set(key.harness, &key.id, starred) {
+            Ok(()) => {
+                if starred {
+                    self.stars.insert(key.clone());
+                } else {
+                    self.stars.remove(key);
+                }
+                self.rebuild_items();
+            }
+            Err(error) => self.toast("Couldn't change the star", Some(error.to_string()), true),
+        }
+    }
+
+    /// Remembers the row under the pointer and whether another app has it
+    /// open, checked once as the pointer arrives rather than on every frame.
+    pub fn hover_row(&mut self, key: &SessionKey, inside: bool) {
+        if !inside {
+            if self
+                .hovered
+                .as_ref()
+                .is_some_and(|(hovered, _)| hovered == key)
+            {
+                self.hovered = None;
+            }
+            return;
+        }
+        let open_in = self
+            .catalog
+            .get(key)
+            .and_then(|entry| self.history().open_in(&entry.meta));
+        self.hovered = Some((key.clone(), open_in));
+    }
+
+    /// The app that has `key` open, as checked when the pointer arrived.
+    pub fn hovered_open_in(&self, key: &SessionKey) -> Option<&'static str> {
+        self.hovered
+            .as_ref()
+            .filter(|(hovered, _)| hovered == key)
+            .and_then(|(_, open_in)| *open_in)
     }
 
     // ----- settings -----
@@ -902,6 +997,15 @@ impl App {
     pub fn run_action(&self, work: impl FnOnce(&AgentHistory) -> ActionOutcome + Send + 'static) {
         self.workers.run(work);
     }
+}
+
+pub fn star_keys(history: &AgentHistory) -> HashSet<SessionKey> {
+    history
+        .stars()
+        .read()
+        .into_iter()
+        .map(|(harness, id)| SessionKey { harness, id })
+        .collect()
 }
 
 pub fn group_key_of(entry: &Entry) -> String {

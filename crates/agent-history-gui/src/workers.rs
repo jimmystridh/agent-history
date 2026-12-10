@@ -32,6 +32,7 @@ pub enum Message {
     Catalog {
         scope: SessionScope,
         entries: Vec<Entry>,
+        stars: std::collections::HashSet<crate::catalog::SessionKey>,
     },
     Transcript {
         generation: u64,
@@ -121,6 +122,8 @@ pub struct ActionOutcome {
     pub select: Option<crate::catalog::SessionKey>,
     /// Whether the session list should be re-read now.
     pub refresh: bool,
+    /// What the toast's Undo button reverses, if it has one.
+    pub undo: Option<crate::state::Undo>,
 }
 
 #[derive(Clone)]
@@ -224,7 +227,12 @@ impl Workers {
                 loop {
                     let loaded_at = Instant::now();
                     let entries = catalog::load(&history, &resolver, &mut previews, scope);
-                    if !outbox.send(Message::Catalog { scope, entries }) {
+                    let stars = crate::state::star_keys(&history);
+                    if !outbox.send(Message::Catalog {
+                        scope,
+                        entries,
+                        stars,
+                    }) {
                         return;
                     }
                     changed_since = changed_since.filter(|at| *at > loaded_at);
@@ -436,8 +444,19 @@ fn watch(
     catalog: Sender<CatalogEvent>,
 ) -> Option<notify::RecommendedWatcher> {
     use notify::{RecursiveMode, Watcher};
+    // agent-history's own data directory changes constantly while the search
+    // index builds; of its files only the Stars describe sessions.
+    let data_dir = roots.data_dir.clone();
+    let describes_sessions = move |path: &std::path::Path| {
+        !path.starts_with(&data_dir)
+            || path
+                .file_name()
+                .is_some_and(|name| name == agent_history_lib::STARS_FILE)
+    };
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-        if event.is_ok_and(|event| !event.kind.is_access()) {
+        if event.is_ok_and(|event| {
+            !event.kind.is_access() && event.paths.iter().any(|path| describes_sessions(path))
+        }) {
             let _ = catalog.send(CatalogEvent::Changed);
         }
     })
@@ -463,6 +482,7 @@ fn watch(
         .conversation_dirs()
         .into_iter()
         .chain(summaries.parent().map(std::path::Path::to_path_buf))
+        .chain([roots.data_dir.clone()])
         .filter(|dir| dir.is_dir())
     {
         let _ = watcher.watch(&directory, RecursiveMode::NonRecursive);

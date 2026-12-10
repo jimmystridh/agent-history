@@ -1,6 +1,7 @@
 //! The window: sidebar, the open Session (header, Transcript, footer) and
 //! the overlays (search palette, dialogs, toasts).
 
+mod glyphs;
 mod overlays;
 pub mod sidebar;
 pub mod transcript;
@@ -74,6 +75,23 @@ fn toolbar(s: &App, k: &'static Kit) -> Toolbar {
                 .truncate(),
         );
     let key = entry.key();
+    let title = if s.is_starred(&key) {
+        let star_key = key.clone();
+        title.child(
+            IconButton::from_el_with(move |_| {
+                icon(&glyphs::STAR_FILLED, 13.0).color(k.c.warning.icon)
+            })
+            .control_size(ControlSize::Small)
+            .variant(IconButtonVariant::GhostMuted)
+            .label("Remove star")
+            .help("Remove star (⌘D)")
+            .on_press(move |s: &mut App| s.toggle_star(&star_key))
+            .build(k)
+            .key("header-star"),
+        )
+    } else {
+        title
+    };
     let menu = IconButton::new(&icons::OUTLINE_DOTS)
         .variant(IconButtonVariant::GhostMuted)
         .label("Session actions")

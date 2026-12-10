@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const SCENES: [&str; 12] = [
+const SCENES: [&str; 13] = [
     "projects",
     "recent",
     "recent-created",
@@ -21,6 +21,7 @@ const SCENES: [&str; 12] = [
     "settings",
     "archive",
     "find",
+    "starred",
 ];
 /// A pixel differs when a channel moves by more than this.
 const CHANNEL_TOLERANCE: u8 = 24;

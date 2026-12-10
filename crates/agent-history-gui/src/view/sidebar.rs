@@ -3,16 +3,17 @@
 
 use std::borrow::Cow;
 
+use agent_history_lib::SessionOperation;
 use agent_history_lib::{Harness, SessionScope};
 use rune::Shadow;
 use rune::{col, icon, row, text, Cursor, El, PopupMenu, Tx};
 use rune_kit::shell::{RowStatus, Sidebar, SidebarHeader, SidebarRow};
-use rune_kit::Kit;
+use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit};
 use rune_theme_opencode::icons;
 
-use crate::catalog::{relative_time, RecentOrder, SidebarItem, SidebarMode};
+use crate::catalog::{relative_time, Entry, RecentOrder, SessionKey, SidebarItem, SidebarMode};
 use crate::state::App;
-use crate::view::harness_mark;
+use crate::view::{glyphs, harness_mark};
 
 const ROW_HEIGHT: f32 = 46.0;
 
@@ -160,7 +161,7 @@ fn item_row(s: &App, i: usize, k: &'static Kit) -> El {
                 .height(ROW_HEIGHT)
                 .avatar(harness_mark(entry.meta.harness, 16.0, k))
                 .subtitle(subtitle)
-                .detail(relative_time(entry.time_ms(s.catalog.order_by()), now))
+                .trailing(row_actions(s, key, entry, k))
                 .selected(s.selected.as_ref() == Some(key))
                 .on_select(move |s: &mut App, tx| {
                     s.touch_sidebar(tx.t());
@@ -169,13 +170,139 @@ fn item_row(s: &App, i: usize, k: &'static Kit) -> El {
             if entry.is_live(now) {
                 row = row.status(RowStatus::Busy);
             }
+            let hover_key = key.clone();
             row.build(k)
                 .on_secondary_press(move |s: &mut App, press, tx: &mut Tx| {
                     crate::actions::open_session_menu(s, &menu_key, press.into(), tx);
                 })
+                .on_hover_change(move |s: &mut App, inside, _: &mut Tx| {
+                    s.hover_row(&hover_key, inside)
+                })
         }
         None => rune::el(),
     }
+}
+
+/// The row's time (after a filled star when Starred), which gives way under
+/// the pointer to a star toggle and an archive (or restore) button in the
+/// same width, so the row never reflows.
+fn row_actions(s: &App, key: &SessionKey, entry: &Entry, k: &'static Kit) -> El {
+    const WIDTH: f32 = 48.0;
+    let starred = s.is_starred(key);
+    let time = relative_time(entry.time_ms(s.catalog.order_by()), s.now_ms());
+    let at_rest = row()
+        .key("at-rest")
+        .w(WIDTH)
+        .h_full()
+        .gap(4.0)
+        .center_y()
+        .justify_end()
+        .children(starred.then(|| {
+            icon(&glyphs::STAR_FILLED, 11.0)
+                .color(k.c.warning.icon)
+                .a11y_hidden()
+        }))
+        .child(
+            text(time)
+                .font(k.ty.small)
+                .color(k.c.text_faint)
+                .a11y_hidden(),
+        )
+        .group_opacity(1.0, 0.0);
+
+    let star_key = key.clone();
+    let star = IconButton::from_el_with(move |ink| {
+        if starred {
+            icon(&glyphs::STAR_FILLED, 14.0).color(k.c.warning.icon)
+        } else {
+            icon(&glyphs::STAR, 14.0).color(ink)
+        }
+    })
+    .control_size(ControlSize::Small)
+    .variant(IconButtonVariant::GhostMuted)
+    .label(if starred { "Remove star" } else { "Star" })
+    .help(if starred {
+        "Remove star (⌘D)"
+    } else {
+        "Star (⌘D)"
+    })
+    .on_press(move |s: &mut App| s.toggle_star(&star_key))
+    .build(k)
+    .key("star")
+    .focusable(false);
+
+    let mut hovered = row()
+        .key("on-hover")
+        .w(WIDTH)
+        .h_full()
+        .gap(2.0)
+        .center_y()
+        .justify_end()
+        .absolute(0.0, 0.0)
+        .group_opacity(0.0, 1.0)
+        .child(star);
+    if let Some(box_button) = archive_button(s, key, k) {
+        hovered = hovered.child(box_button);
+    }
+    row()
+        .key("row-actions")
+        .w(WIDTH)
+        .h_full()
+        .child(at_rest)
+        .child(hovered)
+}
+
+fn archive_button(s: &App, key: &SessionKey, k: &'static Kit) -> Option<El> {
+    let (operation, glyph, label) = if s.scope == SessionScope::Archive {
+        (
+            SessionOperation::Unarchive,
+            &glyphs::RESTORE,
+            "Restore from archive",
+        )
+    } else {
+        (SessionOperation::Archive, &icons::ARCHIVE, "Archive")
+    };
+    if !s.supports(key, operation) {
+        return None;
+    }
+    let button = IconButton::new(glyph)
+        .control_size(ControlSize::Small)
+        .variant(IconButtonVariant::GhostMuted)
+        .label(label);
+    let built = match s.hovered_open_in(key) {
+        Some(app) => k.disabled_dim_alpha(
+            button
+                .help(format!(
+                    "Open in {app}: close it there to {}",
+                    label.to_lowercase()
+                ))
+                .build(k),
+            true,
+            0.45,
+        ),
+        None => {
+            let action_key = key.clone();
+            let action = if operation == SessionOperation::Archive {
+                "archive"
+            } else {
+                "unarchive"
+            };
+            button
+                .help(if operation == SessionOperation::Archive {
+                    "Archive (⌘⌫)".to_string()
+                } else {
+                    label.to_string()
+                })
+                .on_press(move |s: &mut App, tx: &mut Tx| {
+                    if s.selected.as_ref() == Some(&action_key) {
+                        s.select_neighbour(true);
+                    }
+                    crate::actions::perform(s, &action_key, action, tx);
+                })
+                .build(k)
+        }
+    };
+    Some(built.key("archive").focusable(false))
 }
 
 fn open_filter_menu(s: &mut App, tx: &mut Tx) {

@@ -480,6 +480,12 @@ pub fn toasts(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
         if let Some(detail) = &toast.detail {
             built = built.description(detail.clone());
         }
+        if toast.undo.is_some() {
+            let id = toast.id;
+            built = built.action(k, "Undo", false, move |s: &mut App, _: &mut Tx| {
+                crate::actions::undo(s, Some(id))
+            });
+        }
         let glyph = if toast.failed {
             &icons::WARNING
         } else {

@@ -27,7 +27,7 @@ Decisions from the design interview that are not recorded as ADRs. Terms are def
 ## Settings and data
 
 - Settings: `~/.config/agent-history/config.json`. Shared keys (Harness commands, preferred terminal) are read by every frontend; TUI view state keeps its existing top-level keys; GUI view state lives under `"desktop": { … }`. Writes re-read, merge only changed keys, and replace the file atomically (temp file + rename).
-- Data: `~/.local/share/agent-history/` — `search.sqlite`, and `backups/codex/<id>/<timestamp>.jsonl` before every Codex mutation.
+- Data: `~/.local/share/agent-history/` — `stars.json` (Stars; the TUI marks them `★` and toggles with `*`, `ah star` / `ah unstar` / `ah list --starred` in the CLI; written like settings: re-read, merge, atomic replace; watched so other frontends' changes show live), `search.sqlite`, and `backups/codex/<id>/<timestamp>.jsonl` before every Codex mutation.
 - Settings window (⌘,): Harness commands, terminal, theme (system/light/dark), search-tool-output default, index status + rebuild.
 
 ## Window layout
@@ -35,12 +35,15 @@ Decisions from the design interview that are not recorded as ADRs. Terms are def
 - **Sidebar**: search field (⌘K), Harness filter (All · Claude · Codex · Droid · OpenCode · Antigravity), mode toggle:
   - *By Project*: collapsible Projects ordered by most recent Session, Top-level Sessions beneath.
   - *By Date* ("Recent"): flat list with Today / Yesterday / This week / Earlier headers, Project name as a muted second line. A "Sort by" picker switches between last activity (Updated) and start time (Created); the choice applies to ordering, date headers and row times, and is remembered.
-  - Row: name, Harness glyph, relative time, Live Session dot. An **Archived** entry at the bottom switches to the archive scope.
+  - Row: name, Harness glyph, relative time, Live Session dot; a filled star before the time on Starred rows. An **Archived** entry at the bottom switches to the archive scope.
+  - On hover (the selected row too), a star toggle and an archive box take the time's place without reflowing the row. Harnesses without archiving show only the star; a Session open in Codex shows the box dimmed with "Open in Codex: close it there to archive". In the archive scope the box is a restore button.
+  - *Starred*: in both modes, live Starred Sessions leave their usual place for a collapsible "Starred" group at the top, newest first; it is absent when nothing live is starred. Archiving keeps the Star and restoring brings the Session back to Starred.
   - Order is last activity, re-sorted only when the sidebar has been idle (no hover/scroll/focus) for ~2 s, with an animated reorder; the selected row keeps its screen position.
-- **Header**: Session name, Harness badge, Project · git branch · model · started · duration, `⋯` actions menu (also the sidebar row context menu): Resume ▸ (terminal / copy command), Rename, Archive/Unarchive, Duplicate, Repath, Transfer ▸, Export HTML, Reveal in Finder, Copy id. A details popover shows file path, id and other metadata.
+- **Header**: Session name, Harness badge, Project · git branch · model · started · duration, `⋯` actions menu (also the sidebar row context menu): Star/Remove star, Resume ▸ (terminal / copy command), Rename, Archive/Unarchive, Duplicate, Repath, Transfer ▸, Export HTML, Reveal in Finder, Copy id. A filled star by the title of a Starred Session unstars it. A details popover shows file path, id and other metadata.
+- **Archive and restore** happen at once from the hover button, the menu or ⌘⌫, and end in a toast with **Undo** (also ⌘Z while it shows) that reverses them.
 - **Transcript**: centred column (~760 px max). Each Tool call is one compact row (icon, verb, target), collapsed by default. A run of consecutive non-edit Tool calls between text Parts folds into a Step group summary ("Read 6 files · searched 3 times · ran 2 commands"). Edits are never folded and show diff stats, expanding into `DiffView`. Thinking collapses to a "Thought for …" row. Child Sessions render as their own row, expandable. A view setting toggles prose-only.
 - **Footer**: model and token usage when the Harness records it (`128.4k in · 12.1k out · 98k cached`).
-- **Keyboard**: ⌘K search, ⌘F find in Transcript, ⌘R resume, ⌘⌫ archive, ⌘[ / ⌘] history, ↑/↓ and j/k in the sidebar.
+- **Keyboard**: ⌘K search, ⌘F find in Transcript, ⌘R resume, ⌘⌫ archive, ⌘D star/unstar, ⌘Z undo archive or restore, ⌘[ / ⌘] history, ↑/↓ and j/k in the sidebar.
 
 ## Live tail (no flicker)
 

@@ -3,12 +3,12 @@
 
 use agent_history_lib::{
     export_html, transfer_session_with_roots, Harness, ResumeCommand, SessionOperation,
-    TransferRoots,
+    SessionScope, TransferRoots,
 };
 use rune::{PopupAnchor, PopupItem, PopupMenu, TextEdit, Tx};
 
 use crate::catalog::SessionKey;
-use crate::state::{App, Dialog};
+use crate::state::{App, Dialog, Undo};
 use crate::terminal::Terminal;
 use crate::workers::ActionOutcome;
 
@@ -43,6 +43,12 @@ fn session_menu(s: &App, key: &SessionKey) -> Option<PopupMenu> {
             )
             .separator();
     }
+    let star = if s.is_starred(key) {
+        "Remove star"
+    } else {
+        "Star"
+    };
+    menu = menu.item(PopupItem::new("star", star)).separator();
     if supports(SessionOperation::Resume) {
         let terminals = Terminal::ALL
             .into_iter()
@@ -137,22 +143,43 @@ pub fn perform(s: &mut App, key: &SessionKey, action: &str, tx: &mut Tx) {
                 edit,
             });
         }
-        "archive" => run(s, move |history| {
-            let outcome = history.archive(&meta);
-            outcome_of(
-                outcome.map(|_| None),
-                &format!("Archived “{title}”"),
-                "Couldn't archive",
-            )
-        }),
-        "unarchive" => run(s, move |history| {
-            let outcome = history.unarchive(&meta);
-            outcome_of(
-                outcome.map(|_| None),
-                &format!("Restored “{title}”"),
-                "Couldn't restore",
-            )
-        }),
+        "star" => s.toggle_star(key),
+        "archive" => {
+            let undo = Undo {
+                key: key.clone(),
+                title: title.clone(),
+                from: SessionScope::Archive,
+            };
+            run(s, move |history| {
+                let outcome = history.archive(&meta);
+                with_undo(
+                    outcome_of(
+                        outcome.map(|_| None),
+                        &format!("Archived “{title}”"),
+                        "Couldn't archive",
+                    ),
+                    undo,
+                )
+            })
+        }
+        "unarchive" => {
+            let undo = Undo {
+                key: key.clone(),
+                title: title.clone(),
+                from: SessionScope::Live,
+            };
+            run(s, move |history| {
+                let outcome = history.unarchive(&meta);
+                with_undo(
+                    outcome_of(
+                        outcome.map(|_| None),
+                        &format!("Restored “{title}”"),
+                        "Couldn't restore",
+                    ),
+                    undo,
+                )
+            })
+        }
         "duplicate" => run(s, move |history| {
             let outcome = history.duplicate(&meta).map(|done| {
                 Some(SessionKey {
@@ -195,6 +222,7 @@ pub fn perform(s: &mut App, key: &SessionKey, action: &str, tx: &mut Tx) {
                                 failed: false,
                                 select: None,
                                 refresh: true,
+                                undo: None,
                             },
                             Err(error) => failure("Couldn't copy", error.to_string()),
                         }
@@ -223,6 +251,7 @@ pub fn resume_in(s: &mut App, key: &SessionKey, terminal: Terminal) {
             failed: false,
             select: None,
             refresh: false,
+            undo: None,
         },
         Err(error) => failure(
             &format!("Couldn't open {}", terminal.label()),
@@ -240,6 +269,46 @@ pub fn resume_selected(s: &mut App) {
         let terminal = s.terminal();
         resume_in(s, &key, terminal);
     }
+}
+
+/// Stars or unstars the selected Session.
+pub fn star_selected(s: &mut App) {
+    if let Some(key) = s.selected.clone() {
+        s.toggle_star(&key);
+    }
+}
+
+/// Reverses the archive or restore toast `id` (or the newest one) offers to
+/// undo: the Session goes back where it was, and opens again if it was
+/// archived.
+pub fn undo(s: &mut App, toast: Option<u64>) {
+    let Some(undo) = s.take_undo(toast) else {
+        return;
+    };
+    s.run_action(move |history| {
+        let found = history
+            .list_sessions_in_scope(undo.from, Some(undo.key.harness))
+            .into_iter()
+            .find(|meta| meta.id == undo.key.id);
+        let Some(meta) = found else {
+            return failure(
+                "Couldn't undo",
+                format!("“{}” is no longer where it was moved to", undo.title),
+            );
+        };
+        match undo.from {
+            SessionScope::Archive => outcome_of(
+                history.unarchive(&meta).map(|_| Some(undo.key.clone())),
+                &format!("Restored “{}”", undo.title),
+                "Couldn't undo",
+            ),
+            SessionScope::Live => outcome_of(
+                history.archive(&meta).map(|_| None),
+                &format!("Archived “{}” again", undo.title),
+                "Couldn't undo",
+            ),
+        }
+    });
 }
 
 pub fn archive_selected(s: &mut App, tx: &mut Tx) {
@@ -340,8 +409,19 @@ fn outcome_of(
             failed: false,
             select,
             refresh: true,
+            undo: None,
         },
         Err(error) => failure(failure_title, error.to_string()),
+    }
+}
+
+fn with_undo(outcome: ActionOutcome, undo: Undo) -> ActionOutcome {
+    if outcome.failed {
+        return outcome;
+    }
+    ActionOutcome {
+        undo: Some(undo),
+        ..outcome
     }
 }
 
@@ -352,6 +432,7 @@ fn failure(title: &str, detail: String) -> ActionOutcome {
         failed: true,
         select: None,
         refresh: false,
+        undo: None,
     }
 }
 
@@ -400,13 +481,13 @@ mod tests {
     /// The toast the action ends with, once its worker reports back.
     fn outcome(rt: &mut Runtime<App>) -> Toast {
         let deadline = Instant::now() + Duration::from_secs(10);
+        let shown = rt.state.toasts.last().map(|toast| toast.id);
         loop {
             rt.update(|s, _| {
                 s.drain();
             });
-            if let Some(toast) = rt.state.toasts.last() {
+            if let Some(toast) = rt.state.toasts.last().filter(|t| Some(t.id) != shown) {
                 let toast = toast.clone();
-                rt.update(|s, _| s.toasts.clear());
                 assert!(!toast.failed, "{}: {:?}", toast.title, toast.detail);
                 return toast;
             }
@@ -505,6 +586,112 @@ mod tests {
         }
         assert_eq!(enabled(&rt, "open-elsewhere"), Some(false), "says why");
         assert_eq!(enabled(&rt, "export"), Some(true), "reading still works");
+    }
+
+    fn starred_keys(rt: &Runtime<App>) -> Vec<SessionKey> {
+        let items = rt.state.items();
+        let starred_header = items.iter().position(
+            |item| matches!(item, crate::catalog::SidebarItem::Group { title, .. } if title == "Starred"),
+        );
+        let Some(start) = starred_header else {
+            return Vec::new();
+        };
+        items[start + 1..]
+            .iter()
+            .map_while(|item| match item {
+                crate::catalog::SidebarItem::Session(key) => Some(key.clone()),
+                crate::catalog::SidebarItem::Group { .. } => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn stars_lead_the_list_survive_archiving_and_persist() {
+        let mut rt = demo();
+        let key = key_titled(&rt, "Fix flaky webhook signature test");
+        assert!(starred_keys(&rt).is_empty(), "no Starred section yet");
+
+        let chosen = key.clone();
+        rt.update(move |s, _| s.toggle_star(&chosen));
+        assert_eq!(starred_keys(&rt), std::slice::from_ref(&key));
+        assert!(
+            fresh(&rt).stars().is_starred(key.harness, &key.id),
+            "kept for other frontends"
+        );
+        assert_eq!(
+            rt.state
+                .items()
+                .iter()
+                .filter(|item| item.key() == key.row_key())
+                .count(),
+            1,
+            "shown once, in the Starred section only"
+        );
+
+        act(&mut rt, &key, "archive");
+        outcome(&mut rt);
+        rt.update(|s, _| s.reload_catalog_now());
+        assert!(
+            starred_keys(&rt).is_empty(),
+            "Starred shows live sessions only"
+        );
+        assert!(rt.state.is_starred(&key), "but the star is kept");
+
+        rt.update(|s, _| crate::actions::undo(s, None));
+        let restored = outcome(&mut rt);
+        assert!(restored.title.starts_with("Restored"), "{}", restored.title);
+        rt.update(|s, _| s.reload_catalog_now());
+        assert_eq!(
+            starred_keys(&rt),
+            std::slice::from_ref(&key),
+            "back in Starred"
+        );
+        assert_eq!(rt.state.selected.as_ref(), Some(&key), "and open again");
+
+        let chosen = key.clone();
+        rt.update(move |s, _| s.toggle_star(&chosen));
+        assert!(starred_keys(&rt).is_empty());
+        assert!(!fresh(&rt).stars().is_starred(key.harness, &key.id));
+    }
+
+    #[test]
+    fn archiving_offers_undo_once() {
+        let mut rt = demo();
+        let key = key_titled(&rt, "Retry billing client on 503");
+        act(&mut rt, &key, "archive");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while rt.state.toasts.is_empty() {
+            rt.update(|s, _| {
+                s.drain();
+            });
+            assert!(Instant::now() < deadline, "the archive never reported back");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let toast = rt.state.toasts.last().unwrap().clone();
+        assert_eq!(
+            toast.undo.as_ref().map(|undo| &undo.key),
+            Some(&key),
+            "the toast can undo it"
+        );
+        let first = rt.state.take_undo(None);
+        assert!(first.is_some());
+        assert!(rt.state.take_undo(None).is_none(), "an Undo is used once");
+    }
+
+    #[test]
+    fn menus_offer_star_and_remove_star() {
+        let mut rt = demo();
+        let key = key_titled(&rt, "Fix flaky webhook signature test");
+        let title = |rt: &Runtime<App>| {
+            session_menu(&rt.state, &key)
+                .expect("menu")
+                .find("star")
+                .map(|item| item.title().to_string())
+        };
+        assert_eq!(title(&rt).as_deref(), Some("Star"));
+        let chosen = key.clone();
+        rt.update(move |s, tx| perform(s, &chosen, "star", tx));
+        assert_eq!(title(&rt).as_deref(), Some("Remove star"));
     }
 
     #[test]

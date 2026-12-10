@@ -24,7 +24,23 @@ pub const SCENES: &[Scene] = &[
     ("settings", |s| s.open_settings()),
     ("archive", archive),
     ("find", find),
+    ("starred", starred),
 ];
+
+/// Two Sessions starred, the second one open.
+fn starred(s: &mut App) {
+    for needle in ["Retry billing client", "Fix flaky webhook"] {
+        let key = s
+            .catalog
+            .entries()
+            .find(|entry| entry.title.contains(needle))
+            .map(|entry| entry.key());
+        if let Some(key) = key {
+            s.toggle_star(&key);
+        }
+    }
+    open(s, "Fix flaky webhook");
+}
 
 /// Selects the first Session whose title contains `needle` and reads its
 /// Transcript on this thread.
