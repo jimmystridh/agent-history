@@ -7,16 +7,17 @@ use rune_kit::{
 use rune_theme_opencode::icons;
 
 use crate::catalog::relative_time;
+use crate::labeling::PaletteQuery;
 use crate::state::{App, Dialog, IndexStatus, Theme};
 use crate::terminal::Terminal;
-use crate::view::harness_mark;
+use crate::view::{harness_mark, labels};
 
 const PALETTE_ROWS: usize = 40;
 
 pub fn palette(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
     let Some(palette) = &s.palette else { return };
     let input = TextInput::new(&palette.edit)
-        .placeholder("Search titles, projects and transcripts")
+        .placeholder("Search titles, projects and transcripts; label: narrows")
         .leading_icon(&icons::MAGNIFYING_GLASS)
         .large()
         .plain()
@@ -24,11 +25,60 @@ pub fn palette(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
         .on_change(|s: &mut App, _| s.update_palette())
         .on_key(palette_key)
         .on_submit(|s: &mut App, tx: &mut Tx| {
+            if let Some(name) = s
+                .palette
+                .as_ref()
+                .and_then(|p| p.suggestions.first().cloned())
+            {
+                s.complete_palette_label(&name);
+                return;
+            }
             let index = s.palette.as_ref().map_or(0, |p| p.selected);
             open_hit(s, index, tx);
         })
         .build(k)
         .key("palette-input");
+    let suggestions: Vec<El> = palette
+        .suggestions
+        .iter()
+        .filter_map(|name| {
+            let label = s.labels.label(name)?;
+            let name = name.clone();
+            Some(
+                row()
+                    .key(format!("palette-label/{name}"))
+                    .w_full()
+                    .h(30.0)
+                    .px(12.0)
+                    .gap(10.0)
+                    .center_y()
+                    .radius(k.radius.md)
+                    .hover_fill(k.c.surface_hover)
+                    .cursor(Cursor::Pointer)
+                    .role("option")
+                    .label(format!("label:{name}"))
+                    .on_press(move |s: &mut App| s.complete_palette_label(&name))
+                    .child(labels::dot(label.color, 8.0, k))
+                    .child(
+                        text(format!("label:{}", label.name))
+                            .font(k.ty.ui)
+                            .color(k.c.text_base)
+                            .grow(1.0),
+                    )
+                    .child(
+                        text(s.label_count(&label.name).to_string())
+                            .font(k.ty.small)
+                            .color(k.c.text_faint),
+                    ),
+            )
+        })
+        .collect();
+    let narrowing: Vec<El> = PaletteQuery::parse(&palette.edit.text)
+        .labels
+        .iter()
+        .filter_map(|name| s.labels.label(name))
+        .map(|label| labels::chip(label, None, k))
+        .collect();
     let rows: Vec<El> = palette
         .hits
         .iter()
@@ -68,7 +118,7 @@ pub fn palette(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
                     .gap(10.0)
                     .radius(k.radius.md)
                     .fill(if selected {
-                        k.c.surface_hover
+                        k.c.surface_raised_hover
                     } else {
                         rune::Color::TRANSPARENT
                     })
@@ -124,7 +174,32 @@ pub fn palette(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
         .body_padded(false)
         .open(true)
         .on_close(|s: &mut App| s.palette = None)
-        .child(col().w_full().px(10.0).pt(10.0).pb(6.0).child(input))
+        .child(
+            col()
+                .w_full()
+                .child(col().w_full().px(10.0).pt(10.0).pb(6.0).child(input))
+                .children((!narrowing.is_empty()).then(|| {
+                    row()
+                        .key("palette-labels")
+                        .w_full()
+                        .px(16.0)
+                        .pb(6.0)
+                        .gap(6.0)
+                        .center_y()
+                        .child(text("Labelled").font(k.ty.small).color(k.c.text_faint))
+                        .children(narrowing)
+                }))
+                .children((!suggestions.is_empty()).then(|| {
+                    col()
+                        .key("palette-suggestions")
+                        .w_full()
+                        .px(6.0)
+                        .pb(6.0)
+                        .gap(1.0)
+                        .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
+                        .children(suggestions)
+                })),
+        )
         .child(list)
         .child(
             row()
@@ -141,6 +216,15 @@ fn palette_key(s: &mut App, event: &KeyEvent, _: &mut Tx) -> bool {
         return false;
     };
     let count = palette.hits.len().min(PALETTE_ROWS);
+    if event.key == Key::Tab {
+        if let Some(name) = palette.suggestions.first().cloned() {
+            s.complete_palette_label(&name);
+            return true;
+        }
+    }
+    let Some(palette) = &mut s.palette else {
+        return false;
+    };
     match event.key {
         Key::Down if count > 0 => {
             palette.selected = (palette.selected + 1) % count;
@@ -361,6 +445,8 @@ fn settings_dialog(
                 .wrap(),
         )
         .children(commands)
+        .child(section("Labels"))
+        .child(labels::settings_list(s, form, k))
         .child(section("Transcript search"))
         .child(
             row()
@@ -410,7 +496,10 @@ fn settings_dialog(
         .width(520.0)
         .fit()
         .open(true)
-        .on_close(|s: &mut App| s.dialog = None)
+        .on_close(|s: &mut App| {
+            s.commit_label_names();
+            s.dialog = None;
+        })
         .child(body)
         .build(k, layer);
 }

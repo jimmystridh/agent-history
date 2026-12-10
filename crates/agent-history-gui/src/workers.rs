@@ -33,6 +33,7 @@ pub enum Message {
         scope: SessionScope,
         entries: Vec<Entry>,
         stars: std::collections::HashSet<crate::catalog::SessionKey>,
+        labels: agent_history_lib::LabelBook,
     },
     Transcript {
         generation: u64,
@@ -235,10 +236,12 @@ impl Workers {
                     let loaded_at = Instant::now();
                     let entries = catalog::load(&history, &resolver, &mut previews, scope);
                     let stars = crate::state::star_keys(&history);
+                    let labels = history.labels().read();
                     if !outbox.send(Message::Catalog {
                         scope,
                         entries,
                         stars,
+                        labels,
                     }) {
                         return;
                     }
@@ -494,13 +497,13 @@ fn watch(
 ) -> Option<notify::RecommendedWatcher> {
     use notify::{RecursiveMode, Watcher};
     // agent-history's own data directory changes constantly while the search
-    // index builds; of its files only the Stars describe sessions.
+    // index builds; of its files only the Stars and Labels describe sessions.
     let data_dir = roots.data_dir.clone();
     let describes_sessions = move |path: &std::path::Path| {
         !path.starts_with(&data_dir)
-            || path
-                .file_name()
-                .is_some_and(|name| name == agent_history_lib::STARS_FILE)
+            || path.file_name().is_some_and(|name| {
+                name == agent_history_lib::STARS_FILE || name == agent_history_lib::LABELS_FILE
+            })
     };
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         if event.is_ok_and(|event| {

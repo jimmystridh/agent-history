@@ -2,6 +2,7 @@
 //! the overlays (search palette, dialogs, toasts).
 
 mod glyphs;
+pub mod labels;
 mod overlays;
 pub mod sidebar;
 pub mod transcript;
@@ -49,6 +50,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .build(k);
     overlays::palette(s, k, &mut layer);
     overlays::dialog(s, k, &mut layer);
+    labels::picker(s, k, &mut layer);
     overlays::toasts(s, k, &mut layer);
     rune_kit::root(shell, layer)
 }
@@ -92,6 +94,7 @@ fn toolbar(s: &App, k: &'static Kit) -> Toolbar {
     } else {
         title
     };
+    let title = title.child(labels::header_labels(s, &key, k));
     let menu = IconButton::new(&icons::OUTLINE_DOTS)
         .variant(IconButtonVariant::GhostMuted)
         .label("Session actions")

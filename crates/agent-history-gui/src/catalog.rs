@@ -140,6 +140,10 @@ impl SidebarItem {
             Self::Session(session) => session.row_key(),
         }
     }
+
+    pub fn is_session(&self, key: &SessionKey) -> bool {
+        matches!(self, Self::Session(session) if session == key)
+    }
 }
 
 #[derive(Default)]
@@ -268,14 +272,12 @@ impl Catalog {
     pub fn items(
         &self,
         mode: SidebarMode,
-        filter: Option<Harness>,
+        keep: &dyn Fn(&Entry) -> bool,
         collapsed: &HashSet<String>,
         now_ms: i64,
         starred: Option<&HashSet<SessionKey>>,
     ) -> Vec<SidebarItem> {
-        let visible = self
-            .entries()
-            .filter(|entry| filter.is_none_or(|harness| entry.meta.harness == harness));
+        let visible = self.entries().filter(|entry| keep(entry));
         let mut groups: Vec<(String, String, Vec<SessionKey>)> = Vec::new();
         let mut group_index: HashMap<String, usize> = HashMap::new();
         let mut stars = (STARRED_GROUP.to_string(), "Starred".to_string(), Vec::new());
@@ -626,7 +628,7 @@ mod tests {
 
         assert_eq!(shown(&catalog), ["new-and-quiet", "old-but-busy"]);
         let groups: Vec<String> = catalog
-            .items(SidebarMode::ByDate, None, &HashSet::new(), now, None)
+            .items(SidebarMode::ByDate, &|_| true, &HashSet::new(), now, None)
             .into_iter()
             .filter_map(|item| match item {
                 SidebarItem::Group { title, .. } => Some(title),
@@ -657,7 +659,7 @@ mod tests {
             entry("b", "/p", 200),
         ]);
         let collapsed: HashSet<String> = ["/q".to_string()].into();
-        let items = catalog.items(SidebarMode::ByProject, None, &collapsed, 1000, None);
+        let items = catalog.items(SidebarMode::ByProject, &|_| true, &collapsed, 1000, None);
         let keys: Vec<String> = items.iter().map(SidebarItem::key).collect();
         assert_eq!(
             keys,
@@ -696,7 +698,13 @@ mod tests {
             .into();
         let keys = |starred: Option<&HashSet<SessionKey>>| -> Vec<String> {
             catalog
-                .items(SidebarMode::ByProject, None, &HashSet::new(), 1000, starred)
+                .items(
+                    SidebarMode::ByProject,
+                    &|_| true,
+                    &HashSet::new(),
+                    1000,
+                    starred,
+                )
                 .iter()
                 .map(SidebarItem::key)
                 .collect()

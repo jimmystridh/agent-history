@@ -13,7 +13,7 @@ use rune_theme_opencode::icons;
 
 use crate::catalog::{relative_time, Entry, RecentOrder, SessionKey, SidebarItem, SidebarMode};
 use crate::state::App;
-use crate::view::{glyphs, harness_mark};
+use crate::view::{glyphs, harness_mark, labels};
 
 const ROW_HEIGHT: f32 = 46.0;
 
@@ -33,6 +33,8 @@ pub fn view(s: &App, k: &'static Kit) -> El {
         .key("harness-filter")
         .on_press(open_filter_menu);
     let controls = row().w_full().gap(6.0).center_y().child(mode).child(filter);
+    let label_filter = labels::filter_bar(s, k);
+    let labels_section = labels::section(s, k);
     let order = (s.mode == SidebarMode::ByDate).then(|| {
         row()
             .key("recent-order-row")
@@ -82,12 +84,17 @@ pub fn view(s: &App, k: &'static Kit) -> El {
         .header_padding(0.0, 10.0)
         .row_gap(2.0)
         .header(search)
-        .header(controls)
-        .footer(scope_row)
-        .footer(settings);
+        .header(controls);
     if let Some(order) = order {
         sidebar = sidebar.header(order);
     }
+    if let Some(label_filter) = label_filter {
+        sidebar = sidebar.header(label_filter);
+    }
+    if let Some(labels_section) = labels_section {
+        sidebar = sidebar.footer(labels_section);
+    }
+    sidebar = sidebar.footer(scope_row).footer(settings);
     if archive {
         sidebar = sidebar.header(
             text("Archived sessions")
@@ -100,6 +107,8 @@ pub fn view(s: &App, k: &'static Kit) -> El {
     let body = if items.is_empty() {
         let message = if !s.catalog.is_loaded() {
             "Loading…"
+        } else if s.label_filter.is_active() {
+            "No sessions with these labels"
         } else if archive {
             "No archived sessions"
         } else {
@@ -183,20 +192,24 @@ fn item_row(s: &App, i: usize, k: &'static Kit) -> El {
     }
 }
 
-/// The row's time (after a filled star when Starred), which gives way under
-/// the pointer to a star toggle and an archive (or restore) button in the
-/// same width, so the row never reflows.
+/// The row's time (after its Labels' dots, and a filled star when Starred),
+/// which gives way under the pointer to a star toggle and an archive (or
+/// restore) button in the same width, so the row never reflows.
 fn row_actions(s: &App, key: &SessionKey, entry: &Entry, k: &'static Kit) -> El {
     const WIDTH: f32 = 48.0;
     let starred = s.is_starred(key);
+    let session_labels = s.session_labels(key);
+    let dots = labels::row_dots(&session_labels, k);
+    let width = WIDTH + session_labels.len().min(labels::ROW_DOTS) as f32 * 10.0;
     let time = relative_time(entry.time_ms(s.catalog.order_by()), s.now_ms());
     let at_rest = row()
         .key("at-rest")
-        .w(WIDTH)
+        .w(width)
         .h_full()
         .gap(4.0)
         .center_y()
         .justify_end()
+        .children(dots)
         .children(starred.then(|| {
             icon(&glyphs::STAR_FILLED, 11.0)
                 .color(k.c.warning.icon)
@@ -233,7 +246,7 @@ fn row_actions(s: &App, key: &SessionKey, entry: &Entry, k: &'static Kit) -> El 
 
     let mut hovered = row()
         .key("on-hover")
-        .w(WIDTH)
+        .w(width)
         .h_full()
         .gap(2.0)
         .center_y()
@@ -246,7 +259,7 @@ fn row_actions(s: &App, key: &SessionKey, entry: &Entry, k: &'static Kit) -> El 
     }
     row()
         .key("row-actions")
-        .w(WIDTH)
+        .w(width)
         .h_full()
         .child(at_rest)
         .child(hovered)

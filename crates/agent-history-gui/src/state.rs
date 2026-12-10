@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use agent_history_lib::{
-    AgentHistory, Blocker, ConversationMeta, Harness, HistoryRoots, IndexProgress, Part,
+    AgentHistory, Blocker, ConversationMeta, Harness, HistoryRoots, IndexProgress, LabelBook, Part,
     ProjectResolver, SearchHit, SessionOperation, SessionScope, Settings, TailChange, Transcript,
 };
 use rune::TextEdit;
@@ -14,6 +14,7 @@ use serde_json::{json, Map, Value};
 
 use crate::blocks::{self, Block, BlockKind};
 use crate::catalog::{self, Catalog, Entry, RecentOrder, SessionKey, SidebarItem, SidebarMode};
+use crate::labeling::{LabelFilter, LabelMatch, LabelPicker, PaletteQuery};
 use crate::workers::{ActionOutcome, Message, SearchRequest, Workers};
 
 /// The sidebar re-sorts only after this long without pointer or keys on it.
@@ -120,6 +121,8 @@ pub struct Palette {
     pub edit: TextEdit,
     pub hits: Vec<PaletteHit>,
     pub selected: usize,
+    /// Labels the `label:` word being typed could complete to.
+    pub suggestions: Vec<String>,
     /// The query the shown index hits answer.
     pub answered: String,
     /// Sessions read so far, of all, by the tool-output scan for `answered`.
@@ -140,6 +143,10 @@ pub enum Dialog {
 
 pub struct SettingsForm {
     pub commands: Vec<(Harness, TextEdit)>,
+    /// Each Label's name as stored, and its name being edited.
+    pub labels: Vec<(String, TextEdit)>,
+    /// The Label whose delete waits for a second click.
+    pub confirm_delete: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -198,6 +205,13 @@ pub struct App {
     pub toasts: Vec<Toast>,
     next_toast: u64,
     pub stars: HashSet<SessionKey>,
+    pub labels: LabelBook,
+    /// How many Sessions in the list have each Label.
+    pub label_counts: HashMap<String, usize>,
+    pub label_filter: LabelFilter,
+    /// Whether the sidebar's Labels section is expanded.
+    pub labels_open: bool,
+    pub label_picker: Option<LabelPicker>,
     /// The row under the pointer, and the app that has it open, if any.
     /// What keeps each Session from being changed, as last checked.
     pub blockers: HashMap<SessionKey, Option<Blocker>>,
@@ -237,6 +251,26 @@ impl App {
         let mode = SidebarMode::from_setting(&text("sidebar_mode"));
         let recent_order = RecentOrder::from_setting(&text("recent_order"));
         let stars = star_keys(&history);
+        let labels = history.labels().read();
+        let label_filter = LabelFilter {
+            names: section
+                .get("label_filter")
+                .and_then(Value::as_array)
+                .map(|names| {
+                    names
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .filter(|name| labels.label(name).is_some())
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default(),
+            matching: LabelMatch::from_setting(&text("label_match")),
+        };
+        let labels_open = section
+            .get("labels_open")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
         Self {
             workers: Workers::start(history, &roots, scope, background),
             roots,
@@ -262,6 +296,11 @@ impl App {
             toasts: Vec::new(),
             next_toast: 0,
             stars,
+            labels,
+            label_counts: HashMap::new(),
+            label_filter,
+            labels_open,
+            label_picker: None,
             blockers: HashMap::new(),
             theme: Theme::from_setting(&text("theme")),
             search_tool_output: section
@@ -319,10 +358,12 @@ impl App {
             self.scope,
         );
         let stars = star_keys(self.history());
+        let labels = self.history().labels().read();
         self.apply(Message::Catalog {
             scope: self.scope,
             entries,
             stars,
+            labels,
         });
     }
 
@@ -343,12 +384,14 @@ impl App {
                 scope,
                 entries,
                 stars,
+                labels,
             } => {
                 if scope != self.scope {
                     return false;
                 }
                 let stars_changed = stars != self.stars;
                 self.stars = stars;
+                let stars_changed = self.set_labels(labels) | stars_changed;
                 let first_load = !self.catalog.is_loaded();
                 let selected_at = self.selected_position();
                 let changed = self.catalog.merge(entries);
@@ -445,7 +488,7 @@ impl App {
                 scanned,
                 total,
             } => match &mut self.palette {
-                Some(palette) if palette.edit.text.trim() == query => {
+                Some(palette) if PaletteQuery::parse(&palette.edit.text).text == query => {
                     palette.scanned = Some((scanned, total));
                     true
                 }
@@ -485,13 +528,24 @@ impl App {
     }
 
     pub fn rebuild_items(&mut self) {
+        let (harness, labels, filter) = (self.filter, &self.labels, &self.label_filter);
+        let keep = |entry: &Entry| {
+            harness.is_none_or(|h| entry.meta.harness == h) && filter.keeps(labels, entry)
+        };
         self.items = self.catalog.items(
             self.mode,
-            self.filter,
+            &keep,
             &self.collapsed,
             self.now_ms(),
             (self.scope == SessionScope::Live).then_some(&self.stars),
         );
+        let mut counts = HashMap::new();
+        for entry in self.catalog.entries() {
+            for label in labels.of(entry.meta.harness, &entry.meta.id) {
+                *counts.entry(label.name.clone()).or_insert(0) += 1;
+            }
+        }
+        self.label_counts = counts;
     }
 
     fn session_keys(&self) -> impl Iterator<Item = &SessionKey> {
@@ -523,7 +577,7 @@ impl App {
         }
     }
 
-    fn first_visible(&self) -> Option<SessionKey> {
+    pub(crate) fn first_visible(&self) -> Option<SessionKey> {
         Catalog::neighbour(self.items(), None, true)
     }
 
@@ -732,6 +786,7 @@ impl App {
             edit,
             hits: Vec::new(),
             selected: 0,
+            suggestions: Vec::new(),
             answered: String::new(),
             scanned: None,
         });
@@ -740,10 +795,25 @@ impl App {
 
     pub fn update_palette(&mut self) {
         let Some(palette) = &self.palette else { return };
-        let query = palette.edit.text.trim().to_string();
-        let title_hits = self.title_hits(&query);
+        let parsed = PaletteQuery::parse(&palette.edit.text);
+        let query = parsed.text.clone();
+        let title_hits = self.title_hits(&parsed);
+        let suggestions = parsed
+            .partial
+            .as_ref()
+            .map(|partial| {
+                self.labels
+                    .labels()
+                    .iter()
+                    .filter(|label| label.name.starts_with(partial.as_str()))
+                    .filter(|label| label.name != *partial)
+                    .map(|label| label.name.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
         if let Some(palette) = &mut self.palette {
             palette.hits = title_hits;
+            palette.suggestions = suggestions;
             palette.selected = 0;
             palette.scanned = None;
         }
@@ -753,6 +823,7 @@ impl App {
                     .catalog
                     .entries()
                     .filter(|entry| self.filter.is_none_or(|h| entry.meta.harness == h))
+                    .filter(|entry| parsed.keeps(&self.labels, entry))
                     .map(|entry| entry.meta.clone())
                     .collect();
                 Arc::new(sessions)
@@ -761,11 +832,12 @@ impl App {
         }
     }
 
-    fn title_hits(&self, query: &str) -> Vec<PaletteHit> {
-        let needle = query.to_lowercase();
+    fn title_hits(&self, query: &PaletteQuery) -> Vec<PaletteHit> {
+        let needle = query.text.to_lowercase();
         self.catalog
             .entries()
             .filter(|entry| self.filter.is_none_or(|h| entry.meta.harness == h))
+            .filter(|entry| query.keeps(&self.labels, entry))
             .filter(|entry| {
                 needle.is_empty()
                     || entry.title.to_lowercase().contains(&needle)
@@ -783,7 +855,8 @@ impl App {
         let Some(palette) = &self.palette else {
             return false;
         };
-        if palette.edit.text.trim() != query {
+        let parsed = PaletteQuery::parse(&palette.edit.text);
+        if parsed.text != query {
             return false;
         }
         let mut seen: HashSet<SessionKey> =
@@ -792,6 +865,9 @@ impl App {
             .into_iter()
             .filter_map(|hit| {
                 let entry = self.catalog.find_id(hit.harness, &hit.id)?;
+                if !parsed.keeps(&self.labels, entry) {
+                    return None;
+                }
                 let key = entry.key();
                 seen.insert(key.clone()).then_some(PaletteHit {
                     key,
@@ -810,6 +886,13 @@ impl App {
         let key = palette.hits.into_iter().nth(index)?.key;
         if self.filter.is_some_and(|h| h != key.harness) {
             self.filter = None;
+        }
+        let hidden_by_labels = self
+            .catalog
+            .get(&key)
+            .is_some_and(|entry| !self.label_filter.keeps(&self.labels, entry));
+        if hidden_by_labels {
+            self.label_filter.names.clear();
         }
         self.collapsed
             .remove(&self.catalog.get(&key).map(group_key_of).unwrap_or_default());
@@ -899,12 +982,15 @@ impl App {
         self.save_view_settings();
     }
 
-    fn save_view_settings(&mut self) {
+    pub(crate) fn save_view_settings(&mut self) {
         let mode = self.mode.setting();
         let recent_order = self.recent_order.setting();
         let filter = self.filter.map(Harness::badge).unwrap_or("all");
         let theme = self.theme.setting();
         let search_tool_output = self.search_tool_output;
+        let label_filter = self.label_filter.names.clone();
+        let label_match = self.label_filter.matching.setting();
+        let labels_open = self.labels_open;
         let result =
             self.settings
                 .update_section(SETTINGS_SECTION, |section: &mut Map<String, Value>| {
@@ -913,6 +999,9 @@ impl App {
                     section.insert("harness_filter".into(), json!(filter));
                     section.insert("theme".into(), json!(theme));
                     section.insert("search_tool_output".into(), json!(search_tool_output));
+                    section.insert("label_filter".into(), json!(label_filter));
+                    section.insert("label_match".into(), json!(label_match));
+                    section.insert("labels_open".into(), json!(labels_open));
                 });
         if let Err(error) = result {
             self.toast("Couldn't save settings", Some(error.to_string()), true);
@@ -929,7 +1018,11 @@ impl App {
                 )
             })
             .collect();
-        self.dialog = Some(Dialog::Settings(SettingsForm { commands }));
+        self.dialog = Some(Dialog::Settings(SettingsForm {
+            commands,
+            labels: self.label_edits(),
+            confirm_delete: None,
+        }));
     }
 
     pub fn save_harness_command(&mut self, harness: Harness) {

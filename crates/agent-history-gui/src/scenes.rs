@@ -25,7 +25,59 @@ pub const SCENES: &[Scene] = &[
     ("archive", archive),
     ("find", find),
     ("starred", starred),
+    ("labels", |s| {
+        label_demo(s);
+        open(s, "Fix flaky webhook");
+    }),
+    ("label-filter", |s| {
+        label_demo(s);
+        s.toggle_label_filter("bug");
+        open(s, "Retry billing client");
+    }),
+    ("label-picker", |s| {
+        label_demo(s);
+        open(s, "Fix flaky webhook");
+        if let Some(key) = s.selected.clone() {
+            s.open_label_picker(&key);
+        }
+    }),
+    ("label-settings", |s| {
+        label_demo(s);
+        s.open_settings();
+    }),
+    ("label-search", |s| {
+        label_demo(s);
+        s.open_palette();
+        if let Some(palette) = &mut s.palette {
+            palette.edit = rune::TextEdit::new("label:bug retry label:f");
+            palette.edit.focused = true;
+        }
+        s.update_palette();
+    }),
 ];
+
+/// Labels on a few Sessions, as someone using them would have.
+fn label_demo(s: &mut App) {
+    let labelled = [
+        ("Fix flaky webhook", &["bug", "ci"][..]),
+        ("Retry billing client", &["bug", "follow-up"][..]),
+        ("Fix flaky retry test", &["ci"][..]),
+        ("Document the public API", &["docs"][..]),
+        ("Typed routes migration", &["refactor", "follow-up"][..]),
+    ];
+    for (needle, names) in labelled {
+        let key = s
+            .catalog
+            .entries()
+            .find(|entry| entry.title.contains(needle))
+            .map(|entry| entry.key());
+        if let Some(key) = key {
+            for name in names {
+                s.set_label(&key, name, true);
+            }
+        }
+    }
+}
 
 /// Two Sessions starred, the second one open.
 fn starred(s: &mut App) {

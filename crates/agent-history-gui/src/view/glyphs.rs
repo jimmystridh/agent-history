@@ -21,3 +21,10 @@ pub static RESTORE: Icon = Icon {
     view: 16.0,
     body: r#"<path d="M2.5 5.5V13.5H13.5V5.5M2.5 5.5H1.5V2.5H14.5V5.5H13.5M2.5 5.5H13.5M8 12V7.5M6 9.5L8 7.5L10 9.5" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>"#,
 };
+
+/// A price tag, for Labels.
+pub static TAG: Icon = Icon {
+    name: "agent-history-tag",
+    view: 16.0,
+    body: r#"<path d="M2.5 2.5H7.9L13.5 8.1L8.1 13.5L2.5 7.9Z" stroke-linejoin="round" stroke="currentColor"/><circle cx="5.5" cy="5.5" r="1" fill="currentColor"/>"#,
+};

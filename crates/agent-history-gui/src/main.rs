@@ -6,6 +6,7 @@
 mod actions;
 mod blocks;
 mod catalog;
+mod labeling;
 mod scenes;
 mod state;
 mod terminal;
@@ -101,8 +102,12 @@ fn on_key(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
         actions::star_selected(s);
         return true;
     }
-    if tx.text_focused() || s.palette.is_some() || s.dialog.is_some() {
+    if tx.text_focused() || s.palette.is_some() || s.dialog.is_some() || s.label_picker.is_some() {
         return false;
+    }
+    if matches!(&event.key, Key::Text(text) if text == "l") && !event.mods.cmd {
+        actions::label_selected(s);
+        return true;
     }
     if event.is_command('z') && s.toasts.iter().any(|toast| toast.undo.is_some()) {
         actions::undo(s, None);

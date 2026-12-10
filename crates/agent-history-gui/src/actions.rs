@@ -43,7 +43,24 @@ fn session_menu(s: &App, key: &SessionKey) -> Option<PopupMenu> {
     } else {
         "Star"
     };
-    menu = menu.item(PopupItem::new("star", star)).separator();
+    let labels = s
+        .labels
+        .labels()
+        .iter()
+        .map(|label| {
+            PopupItem::new(format!("label:{}", label.name), label.name.clone())
+                .checked(s.labels.has(key.harness, &key.id, &label.name))
+        })
+        .collect::<Vec<_>>();
+    let mut label_menu = PopupMenu::new().items(labels);
+    if !s.labels.labels().is_empty() {
+        label_menu = label_menu.separator();
+    }
+    label_menu = label_menu.item(PopupItem::new("labels", "New label…"));
+    menu = menu
+        .item(PopupItem::new("star", star))
+        .submenu("Labels", label_menu)
+        .separator();
     if supports(SessionOperation::Resume) {
         let terminals = Terminal::ALL
             .into_iter()
@@ -90,6 +107,11 @@ fn session_menu(s: &App, key: &SessionKey) -> Option<PopupMenu> {
         .item(PopupItem::new("reveal", "Show in Finder"))
         .item(PopupItem::new("copy-id", "Copy session ID"));
     Some(menu)
+}
+
+#[cfg(test)]
+pub fn session_menu_for_tests(s: &App, key: &SessionKey) -> PopupMenu {
+    session_menu(s, key).expect("a menu for a listed session")
 }
 
 fn transfer_targets(source: Harness) -> impl Iterator<Item = Harness> {
@@ -139,6 +161,8 @@ pub fn perform(s: &mut App, key: &SessionKey, action: &str, tx: &mut Tx) {
             });
         }
         "star" => s.toggle_star(key),
+        "labels" => s.open_label_picker(key),
+        _ if action.starts_with("label:") => s.toggle_label(key, &action["label:".len()..]),
         "archive" => {
             let undo = Undo {
                 key: key.clone(),
@@ -270,6 +294,12 @@ pub fn resume_selected(s: &mut App) {
 pub fn star_selected(s: &mut App) {
     if let Some(key) = s.selected.clone() {
         s.toggle_star(&key);
+    }
+}
+
+pub fn label_selected(s: &mut App) {
+    if let Some(key) = s.selected.clone() {
+        s.open_label_picker(&key);
     }
 }
 
