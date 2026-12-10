@@ -6,6 +6,7 @@ use prost::Message;
 use rusqlite::{params, Connection};
 use std::fs;
 use std::path::Path;
+use std::time::{Duration, UNIX_EPOCH};
 
 use crate::antigravity_pb::{
     step_status, step_type, CodeAction, ErrorDetails, Generic, GenericResult, ModelUsage,
@@ -87,7 +88,13 @@ pub fn conversation(home: &Path, spec: Conversation) -> Result<String> {
         Script::Research => research(&spec),
     };
     let last_ms = spec.start_ms + steps.len() as i64 * 4_000;
-    write_conversation(&dir.join(format!("{}.db", spec.id)), &spec, &steps)?;
+    let file = dir.join(format!("{}.db", spec.id));
+    write_conversation(&file, &spec, &steps)?;
+    // Written at its last step, as an idle conversation's file would be.
+    fs::File::options()
+        .write(true)
+        .open(&file)?
+        .set_modified(UNIX_EPOCH + Duration::from_millis(last_ms as u64))?;
     if let Some(title) = &spec.title {
         write_summary(
             &app.join("conversation_summaries.db"),

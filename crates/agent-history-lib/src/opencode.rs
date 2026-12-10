@@ -121,6 +121,7 @@ impl OpenCodeReader {
                 custom_title,
                 updated_at: Some(time_updated),
                 kind: SessionKind::OpenCode,
+                archived: false,
                 git_branch: None,
                 model: None,
             });
@@ -229,6 +230,7 @@ impl OpenCodeReader {
             custom_title: None,
             updated_at: None,
             kind: SessionKind::OpenCode,
+            archived: false,
             git_branch: None,
             model: None,
         };

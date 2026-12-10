@@ -14,7 +14,7 @@ pub(crate) fn archive_selected_session(app: &mut App) -> Result<()> {
     let original_path = PathBuf::from(&selected_row.file_path);
     let outcome = app
         .history()
-        .archive(&meta_from_row(&selected_row))
+        .archive(&meta_from_row(&selected_row, app.is_viewing_archive()))
         .map_err(|e| anyhow!("{}", e))?;
 
     app.remove_session_from_rows(&selected_row.id);
@@ -32,7 +32,7 @@ pub(crate) fn unarchive_selected_session(app: &mut App) -> Result<()> {
     let archived_path = PathBuf::from(&selected_row.file_path);
     let outcome = app
         .history()
-        .unarchive(&meta_from_row(&selected_row))
+        .unarchive(&meta_from_row(&selected_row, app.is_viewing_archive()))
         .map_err(|e| anyhow!("{}", e))?;
 
     app.remove_session_from_rows(&selected_row.id);
@@ -48,7 +48,7 @@ pub(crate) fn unarchive_selected_session(app: &mut App) -> Result<()> {
 pub(crate) fn duplicate_selected_session(app: &mut App) -> Result<()> {
     let selected_row = selected_conversation(app, "duplicate")?;
     app.history()
-        .duplicate(&meta_from_row(&selected_row))
+        .duplicate(&meta_from_row(&selected_row, app.is_viewing_archive()))
         .map_err(|e| anyhow!("{}", e))?;
 
     spawn_full_refresh(app);
@@ -61,7 +61,7 @@ pub(crate) fn transfer_selected_session(app: &mut App, target_harness: Harness) 
     let messages = app
         .load_messages_for_row(&selected_row)
         .ok_or_else(|| anyhow!("Failed to load selected session messages"))?;
-    let meta = meta_from_row(&selected_row);
+    let meta = meta_from_row(&selected_row, app.is_viewing_archive());
     let roots = TransferRoots::from(app.roots());
 
     let result = transfer_session_with_roots(&meta, &messages, target_harness, &roots)
@@ -104,7 +104,10 @@ pub(crate) fn rename_selected_session(app: &mut App) -> Result<()> {
     let selected_row = selected_conversation(app, "rename")?;
     let outcome = app
         .history()
-        .rename(&meta_from_row(&selected_row), &app.rename_query)
+        .rename(
+            &meta_from_row(&selected_row, app.is_viewing_archive()),
+            &app.rename_query,
+        )
         .map_err(|e| anyhow!("{}", e))?;
 
     app.workers.last_renamed = Some((outcome.file, Instant::now()));
@@ -121,7 +124,10 @@ pub(crate) fn repath_selected_session(app: &mut App) -> Result<()> {
     let new_cwd = app.repath_query.trim().to_string();
     let outcome = app
         .history()
-        .repath(&meta_from_row(&selected_row), &new_cwd)
+        .repath(
+            &meta_from_row(&selected_row, app.is_viewing_archive()),
+            &new_cwd,
+        )
         .map_err(|e| anyhow!("{}", e))?;
 
     app.workers
@@ -144,8 +150,8 @@ pub(crate) fn undo_last_archive(app: &mut App) -> Result<()> {
         .last_archived()
         .ok_or_else(|| anyhow!("No archived session to undo"))?;
     let history = app.history();
-    let mut meta = meta_from_row(&action.row);
     let was_archive = !app.is_viewing_archive();
+    let mut meta = meta_from_row(&action.row, was_archive);
     let outcome = if was_archive {
         meta.file = action.archived_path.clone();
         history.unarchive(&meta)
@@ -204,7 +210,7 @@ fn selected_conversation(app: &App, action: &str) -> Result<RowItem> {
     }
 }
 
-fn meta_from_row(row: &RowItem) -> ConversationMeta {
+fn meta_from_row(row: &RowItem, archived: bool) -> ConversationMeta {
     ConversationMeta {
         id: row.id.clone(),
         harness: row.harness,
@@ -217,6 +223,7 @@ fn meta_from_row(row: &RowItem) -> ConversationMeta {
         kind: row.kind,
         git_branch: None,
         model: None,
+        archived,
     }
 }
 

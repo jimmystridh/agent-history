@@ -475,12 +475,14 @@ fn watch(
         let _ = watcher.watch(directory, RecursiveMode::Recursive);
     }
     // `~/.gemini` also holds caches and logs that change constantly; only the
-    // conversation files and the summaries database describe sessions.
+    // conversation files, their annotations and the summaries database
+    // describe sessions.
     let antigravity = AntigravityReader::with_home(roots.gemini_home.clone());
     let summaries = antigravity.summaries_db();
     for directory in antigravity
         .conversation_dirs()
         .into_iter()
+        .chain(antigravity.annotation_dirs())
         .chain(summaries.parent().map(std::path::Path::to_path_buf))
         .chain([roots.data_dir.clone()])
         .filter(|dir| dir.is_dir())

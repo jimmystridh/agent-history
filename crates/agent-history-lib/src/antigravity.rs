@@ -15,6 +15,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::antigravity_annotations::Annotations;
 use crate::antigravity_pb::{
     step_status, step_type, Step, StepMetadata, TrajectoryMetadata, TrajectorySummary, Workspace,
 };
@@ -29,6 +30,9 @@ use crate::transcript::{
 
 /// The Antigravity apps that keep conversations below `~/.gemini`.
 const APP_DIRS: [&str; 3] = ["antigravity-cli", "antigravity", "antigravity-ide"];
+
+/// A conversation written to this recently may still be running.
+const RUNNING_WINDOW: Duration = Duration::from_secs(30);
 
 pub struct AntigravityReader {
     home: PathBuf,
@@ -69,6 +73,14 @@ impl AntigravityReader {
             .collect()
     }
 
+    /// Where each app keeps the user's annotations, for watchers.
+    pub fn annotation_dirs(&self) -> Vec<PathBuf> {
+        APP_DIRS
+            .iter()
+            .map(|app| self.home.join(app).join("annotations"))
+            .collect()
+    }
+
     fn conversation_files(&self) -> Vec<PathBuf> {
         let mut files: Vec<PathBuf> = self
             .conversation_dirs()
@@ -89,11 +101,30 @@ impl AntigravityReader {
             .find(|file| file.exists())
     }
 
-    /// Top-level conversations; sub-agent conversations are Child Sessions.
+    /// Live top-level conversations; sub-agent conversations are Child
+    /// Sessions.
     pub fn list_sessions(&self) -> Result<Vec<ConversationMeta>> {
+        Ok(self.top_level(false))
+    }
+
+    /// Top-level conversations the user archived in Antigravity or here.
+    pub fn list_archived(&self) -> Result<Vec<ConversationMeta>> {
+        Ok(self.top_level(true))
+    }
+
+    fn top_level(&self, archived: bool) -> Vec<ConversationMeta> {
+        self.described()
+            .into_iter()
+            .filter(|(_, _, summary)| summary.parent.is_empty())
+            .map(|(id, file, summary)| annotated(meta_from_summary(id, file, &summary)))
+            .filter(|meta| meta.archived == archived)
+            .collect()
+    }
+
+    /// Every conversation file with what is known about it.
+    fn described(&self) -> Vec<(String, PathBuf, Summary)> {
         let summaries = self.summaries();
-        Ok(self
-            .conversation_files()
+        self.conversation_files()
             .into_iter()
             .filter_map(|file| {
                 let id = file.file_stem()?.to_str()?.to_string();
@@ -102,12 +133,69 @@ impl AntigravityReader {
                     Some(known) => known.clone().or(summary_from_file(&file)),
                     None => summary_from_file(&file)?,
                 };
-                summary
-                    .parent
-                    .is_empty()
-                    .then(|| meta_from_summary(id, file.clone(), &summary))
+                Some((id, file, summary))
             })
-            .collect())
+            .collect()
+    }
+
+    /// The conversation and every sub-agent conversation below it, the
+    /// conversation first.
+    pub fn family(&self, id: &str) -> Result<Vec<(String, PathBuf)>> {
+        let file = self
+            .file_for(id)
+            .ok_or_else(|| HistoryError::SessionNotFound(PathBuf::from(id)))?;
+        let mut children: HashMap<String, Vec<(String, PathBuf)>> = HashMap::new();
+        for (child, file, summary) in self.described() {
+            if !summary.parent.is_empty() {
+                children
+                    .entry(summary.parent)
+                    .or_default()
+                    .push((child, file));
+            }
+        }
+        let mut family = vec![(id.to_string(), file)];
+        let mut next = 0;
+        while let Some((member, _)) = family.get(next).cloned() {
+            for child in children.remove(&member).unwrap_or_default() {
+                family.push(child);
+            }
+            next += 1;
+        }
+        Ok(family)
+    }
+
+    /// Whether Antigravity may still be working on the conversation: it says
+    /// so, or wrote to it moments ago.
+    pub fn is_running(&self, id: &str, file: &Path) -> bool {
+        let written_recently = content_stamp(file)
+            .1
+            .and_then(|modified| SystemTime::now().duration_since(modified).ok())
+            .is_some_and(|age| age < RUNNING_WINDOW);
+        written_recently || self.not_fully_idle(id)
+    }
+
+    fn not_fully_idle(&self, id: &str) -> bool {
+        let db = self.summaries_db();
+        db.exists()
+            && connect(&db)
+                .and_then(|conn| {
+                    Ok(conn
+                        .query_row(
+                            "SELECT not_fully_idle FROM conversation_summaries
+                             WHERE conversation_id = ?1",
+                            [id],
+                            |row| row.get::<_, rusqlite::types::Value>(0),
+                        )
+                        .optional()?)
+                })
+                .ok()
+                .flatten()
+                .is_some_and(|value| match value {
+                    rusqlite::types::Value::Integer(flag) => flag != 0,
+                    rusqlite::types::Value::Real(flag) => flag != 0.0,
+                    rusqlite::types::Value::Text(flag) => matches!(flag.as_str(), "true" | "1"),
+                    _ => false,
+                })
     }
 
     fn summaries(&self) -> HashMap<String, Summary> {
@@ -128,7 +216,7 @@ impl AntigravityReader {
             Some(known) => known.or(own),
             None => own.unwrap_or_else(|| Summary::empty(modified_ms(file))),
         };
-        let mut meta = meta_from_summary(id, file.to_path_buf(), &summary);
+        let mut meta = annotated(meta_from_summary(id, file.to_path_buf(), &summary));
         if meta.summary.is_none() {
             meta.summary = transcript
                 .first_user_text()
@@ -294,7 +382,34 @@ fn meta_from_summary(id: String, file: PathBuf, summary: &Summary) -> Conversati
             .filter(|branch| !branch.is_empty()),
         model: None,
         kind: SessionKind::File,
+        archived: false,
     }
+}
+
+/// Where Antigravity keeps the user's annotations of the conversation in
+/// `file`: beside its app's `conversations` directory.
+pub fn annotation_file(file: &Path, id: &str) -> Option<PathBuf> {
+    Some(
+        file.parent()?
+            .parent()?
+            .join("annotations")
+            .join(format!("{id}.pbtxt")),
+    )
+}
+
+/// The user's own title and archived flag override what Antigravity derived.
+fn annotated(mut meta: ConversationMeta) -> ConversationMeta {
+    let Some(annotations) = annotation_file(&meta.file, &meta.id)
+        .and_then(|path| fs::read_to_string(path).ok())
+        .and_then(|text| Annotations::parse(&text).ok())
+    else {
+        return meta;
+    };
+    meta.archived = annotations.is_archived();
+    if let Some(title) = annotations.title() {
+        meta.custom_title = Some(single_line(title, 240));
+    }
+    meta
 }
 
 /// Both files SQLite may have written, so a change shows before checkpoint.

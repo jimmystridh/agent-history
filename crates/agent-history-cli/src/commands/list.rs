@@ -8,7 +8,7 @@ use crate::models::{ConversationItem, ConversationListOutput};
 
 #[derive(Debug, Args)]
 pub struct ListArgs {
-    /// Include archived Claude Code conversations
+    /// Include archived conversations (Claude Code, Codex, Antigravity)
     #[arg(short, long)]
     pub archived: bool,
 
@@ -57,7 +57,7 @@ pub fn execute(
         .map(|c| enrich(c, &mut cache, false, &stars))
         .collect();
 
-    if args.archived && (filter.is_none() || filter == Some(Harness::Claude)) {
+    if args.archived {
         let archived_convos: Vec<ConversationItem> = history
             .list_archived_sessions(filter)
             .iter()

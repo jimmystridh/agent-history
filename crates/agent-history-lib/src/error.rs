@@ -27,6 +27,12 @@ pub enum HistoryError {
     #[error("This session is open in {0}; close it there first")]
     SessionOpen(&'static str),
 
+    #[error("This session is still running in {0}; wait until it is idle")]
+    SessionRunning(&'static str),
+
+    #[error("{0} wrote its own copy over the change; quit {0} and try again")]
+    OverwrittenBy(&'static str),
+
     #[error("{0}")]
     Unsupported(String),
 

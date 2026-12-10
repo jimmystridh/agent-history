@@ -24,23 +24,18 @@ pub fn open_session_menu(s: &mut App, key: &SessionKey, anchor: PopupAnchor, tx:
     });
 }
 
-/// The actions the Session supports. While another app has it open, the
-/// ones that change it are greyed out under a line saying which app.
+/// The actions the Session supports. While another app has it open or its
+/// agent is still running, the ones that change it are greyed out under a
+/// line saying why.
 fn session_menu(s: &App, key: &SessionKey) -> Option<PopupMenu> {
     let meta = s.catalog.get(key)?.meta.clone();
     let supports = |operation| s.history().supports(&meta, operation);
-    let blocked_by = s.history().open_in(&meta);
-    let change = |id: &str, label: &str| PopupItem::new(id, label).enabled(blocked_by.is_none());
+    let blocker = s.history().blocker(&meta);
+    let change = |id: &str, label: &str| PopupItem::new(id, label).enabled(blocker.is_none());
     let mut menu = PopupMenu::new();
-    if let Some(app) = blocked_by {
+    if let Some(blocker) = blocker {
         menu = menu
-            .item(
-                PopupItem::new(
-                    "open-elsewhere",
-                    format!("Open in {app}: close it there to change it"),
-                )
-                .enabled(false),
-            )
+            .item(PopupItem::new("open-elsewhere", blocker.reason("change it")).enabled(false))
             .separator();
     }
     let star = if s.is_starred(key) {
@@ -676,6 +671,47 @@ mod tests {
         let first = rt.state.take_undo(None);
         assert!(first.is_some());
         assert!(rt.state.take_undo(None).is_none(), "an Undo is used once");
+    }
+
+    #[test]
+    fn antigravity_conversations_archive_with_their_sub_agents_and_undo() {
+        use agent_history_lib::fixtures::antigravity::CHILD_ID;
+        let mut rt = demo();
+        let key = rt
+            .state
+            .catalog
+            .entries()
+            .find(|entry| entry.meta.harness == Harness::Antigravity)
+            .map(|entry| entry.key())
+            .expect("an Antigravity conversation");
+        assert!(rt.state.supports(&key, SessionOperation::Archive));
+        let menu = session_menu(&rt.state, &key).expect("menu");
+        assert!(
+            menu.find("open-elsewhere").is_none(),
+            "an idle conversation"
+        );
+
+        act(&mut rt, &key, "archive");
+        assert!(outcome(&mut rt).undo.is_some(), "the toast can undo it");
+        assert!(live(&rt, Harness::Antigravity).is_empty());
+        let archived = fresh(&rt).list_archived_sessions(Some(Harness::Antigravity));
+        assert_eq!(archived.len(), 1, "{archived:?}");
+        assert_eq!(archived[0].id, key.id);
+        let child = rt
+            .state
+            .roots
+            .gemini_home
+            .join("antigravity-cli/annotations")
+            .join(format!("{CHILD_ID}.pbtxt"));
+        assert!(
+            std::fs::read_to_string(child).is_ok_and(|text| text.starts_with("archived:true")),
+            "its sub-agent conversation goes along"
+        );
+
+        rt.update(|s, _| crate::actions::undo(s, None));
+        let restored = outcome(&mut rt);
+        assert!(restored.title.starts_with("Restored"), "{}", restored.title);
+        assert_eq!(live(&rt, Harness::Antigravity)[0].id, key.id);
     }
 
     #[test]

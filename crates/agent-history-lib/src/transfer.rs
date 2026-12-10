@@ -424,6 +424,7 @@ mod tests {
             summary: Some("Source summary".to_string()),
             custom_title: None,
             kind: SessionKind::File,
+            archived: false,
             git_branch: None,
             model: None,
         }

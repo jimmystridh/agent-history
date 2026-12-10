@@ -17,6 +17,7 @@
 //! }
 //! ```
 
+mod antigravity_annotations;
 mod antigravity_pb;
 mod claude_parse;
 mod codex_parse;
@@ -24,6 +25,7 @@ mod formatting;
 mod injected;
 
 pub mod antigravity;
+pub mod antigravity_write;
 pub mod codex;
 pub mod codex_store;
 pub mod codex_write;
@@ -52,6 +54,7 @@ pub mod unified;
 pub mod writer;
 
 pub use antigravity::AntigravityReader;
+pub use antigravity_write::AntigravityWriter;
 pub use codex::CodexReader;
 pub use codex_store::CodexHome;
 pub use codex_write::{CodexChange, CodexWriter};
@@ -63,7 +66,7 @@ pub use index::{
     index_path_for_session, update_custom_title, SessionIndex, SessionIndexCache, SessionIndexEntry,
 };
 pub use opencode::OpenCodeReader;
-pub use operations::{MutationOutcome, SessionOperation};
+pub use operations::{Blocker, MutationOutcome, SessionOperation};
 pub use paths::{
     archive_root_dir, compute_relative_path, config_dir, data_dir, encode_path_to_dir_name,
 };

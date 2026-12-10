@@ -30,6 +30,10 @@ pub struct ConversationMeta {
     pub git_branch: Option<String>,
     pub model: Option<String>,
     pub kind: SessionKind,
+    /// Whether its Harness keeps it archived. Set by the archive listing for
+    /// every Harness, and by Antigravity's reader from the conversation's
+    /// own annotation.
+    pub archived: bool,
 }
 
 impl ConversationMeta {
@@ -281,6 +285,7 @@ impl ChatReader {
                     custom_title,
                     updated_at: None,
                     kind: SessionKind::File,
+                    archived: false,
                     git_branch: None,
                     model: None,
                 });
@@ -339,6 +344,7 @@ impl ChatReader {
             custom_title: header.custom_title,
             updated_at: None,
             kind: SessionKind::File,
+            archived: false,
             git_branch: None,
             model: None,
         };

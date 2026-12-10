@@ -565,6 +565,7 @@ mod tests {
                 git_branch: None,
                 model: None,
                 kind: SessionKind::File,
+                archived: false,
             },
             project: Project::Directory(PathBuf::from(project)),
             title: id.into(),

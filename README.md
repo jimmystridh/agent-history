@@ -35,7 +35,7 @@ searching, and mutating supported sessions.
 - Tool-call display with collapsed/expanded modes
 - Session info, settings, and picker modals
 - HTML export with readable styling and collapsed tool results
-- Claude Code session mutations: rename, archive, unarchive, duplicate, and repath
+- Session mutations: rename, duplicate and repath for Claude Code and Codex; archive and restore for Claude Code, Codex and Antigravity
 - Transfer sessions into another file-backed harness format
 - Resume sessions in the original working directory
 - `ah` CLI with Markdown, JSON, and TOON output
@@ -118,7 +118,7 @@ List view:
 | `/` | Search all sessions |
 | `n` | Rename selected Claude Code session |
 | `p` | Change selected Claude Code session path |
-| `a` | Archive or restore selected Claude Code session |
+| `a` | Archive or restore selected session (Claude Code, Codex, Antigravity) |
 | `A` | Toggle archive view |
 | `*` | Star or unstar selected session |
 | `u` | Undo last archive or restore |
@@ -158,7 +158,7 @@ The `ah` command is useful for scripts, shell pipelines, and quick inspection.
 # List all sessions
 ah list
 
-# Include archived Claude Code sessions
+# Include archived sessions (Claude Code, Codex, Antigravity)
 ah list --archived
 
 # List one harness
@@ -183,7 +183,8 @@ ah --format json search "panic"
 ah --format toon list
 ```
 
-Claude Code mutation commands:
+Mutation commands (Claude Code and Codex; `archive` and `unarchive` also
+work for Antigravity, setting its own archived flag):
 
 ```bash
 ah rename <session-id> "New title"

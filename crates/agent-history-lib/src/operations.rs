@@ -6,6 +6,7 @@
 
 use std::path::PathBuf;
 
+use crate::antigravity_write::AntigravityWriter;
 use crate::codex_write::CodexWriter;
 use crate::error::{HistoryError, Result};
 use crate::harness::Harness;
@@ -44,6 +45,28 @@ impl SessionOperation {
     }
 }
 
+/// Why a Session cannot be changed right now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Blocker {
+    /// An app has it open and would write over the change, such as a Codex
+    /// CLI still running it in a terminal.
+    OpenIn(&'static str),
+    /// Its agent is still working on it.
+    RunningIn(&'static str),
+}
+
+impl Blocker {
+    /// Says why `verb` (such as "archive") cannot be done, and what to do.
+    pub fn reason(self, verb: &str) -> String {
+        match self {
+            Self::OpenIn(app) => format!("Open in {app}: close it there to {verb}"),
+            Self::RunningIn(app) => {
+                format!("Still running in {app}: wait until it is idle to {verb}")
+            }
+        }
+    }
+}
+
 /// The Session a mutation produced or moved: refresh views from this.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MutationOutcome {
@@ -60,33 +83,39 @@ impl AgentHistory {
             Harness::Codex => meta
                 .file
                 .starts_with(self.codex_reader().home().archived_dir()),
-            Harness::Droid | Harness::Opencode | Harness::Antigravity => false,
+            Harness::Antigravity => meta.archived,
+            Harness::Droid | Harness::Opencode => false,
         }
     }
 
-    /// The app that has this Session open right now and would make changes
-    /// to it be refused, such as a Codex CLI still running it in a terminal.
-    pub fn open_in(&self, meta: &ConversationMeta) -> Option<&'static str> {
+    /// What makes changes to this Session be refused right now.
+    pub fn blocker(&self, meta: &ConversationMeta) -> Option<Blocker> {
         match meta.harness {
             Harness::Codex => self
                 .codex_writer()
                 .is_open(&meta.id)
                 .unwrap_or(false)
-                .then_some("Codex"),
+                .then_some(Blocker::OpenIn("Codex")),
+            Harness::Antigravity => self
+                .antigravity_writer()
+                .is_running(&meta.id)
+                .unwrap_or(false)
+                .then_some(Blocker::RunningIn("Antigravity")),
             _ => None,
         }
     }
 
     pub fn supports(&self, meta: &ConversationMeta, operation: SessionOperation) -> bool {
         let writable = matches!(meta.harness, Harness::Claude | Harness::Codex);
+        let archivable = writable || meta.harness == Harness::Antigravity;
         let archived = self.is_archived(meta);
         match operation {
             SessionOperation::Resume => meta.kind.supports_resume() && !archived,
             SessionOperation::Rename | SessionOperation::Duplicate | SessionOperation::Repath => {
                 writable && !archived
             }
-            SessionOperation::Archive => writable && !archived,
-            SessionOperation::Unarchive => writable && archived,
+            SessionOperation::Archive => archivable && !archived,
+            SessionOperation::Unarchive => archivable && archived,
             SessionOperation::Transfer => !meta.kind.is_factory_mission(),
             SessionOperation::ExportHtml => true,
         }
@@ -110,6 +139,7 @@ impl AgentHistory {
         self.require(meta, SessionOperation::Archive)?;
         match meta.harness {
             Harness::Codex => self.codex_writer().archive(&meta.id).map(Into::into),
+            Harness::Antigravity => self.antigravity_writer().archive(&meta.id),
             _ => {
                 let action = archive_session(&meta.file, self.claude_projects_dir())?;
                 Ok(self.claude_outcome(meta, action.new_path))
@@ -121,6 +151,7 @@ impl AgentHistory {
         self.require(meta, SessionOperation::Unarchive)?;
         match meta.harness {
             Harness::Codex => self.codex_writer().unarchive(&meta.id).map(Into::into),
+            Harness::Antigravity => self.antigravity_writer().unarchive(&meta.id),
             _ => {
                 let projects = self.claude_projects_dir();
                 let action = unarchive_session(&meta.file, &archive_root_dir(projects), projects)?;
@@ -174,6 +205,13 @@ impl AgentHistory {
         )))
     }
 
+    fn antigravity_writer(&self) -> AntigravityWriter {
+        AntigravityWriter::new(
+            self.antigravity_reader().home().to_path_buf(),
+            self.data_dir().join("backups"),
+        )
+    }
+
     fn codex_writer(&self) -> CodexWriter {
         CodexWriter::new(
             self.codex_reader().home().clone(),
@@ -218,6 +256,7 @@ mod tests {
             git_branch: None,
             model: None,
             kind,
+            archived: false,
         }
     }
 

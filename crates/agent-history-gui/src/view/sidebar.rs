@@ -269,14 +269,9 @@ fn archive_button(s: &App, key: &SessionKey, k: &'static Kit) -> Option<El> {
         .control_size(ControlSize::Small)
         .variant(IconButtonVariant::GhostMuted)
         .label(label);
-    let built = match s.hovered_open_in(key) {
-        Some(app) => k.disabled_dim_alpha(
-            button
-                .help(format!(
-                    "Open in {app}: close it there to {}",
-                    label.to_lowercase()
-                ))
-                .build(k),
+    let built = match s.hovered_blocker(key) {
+        Some(blocker) => k.disabled_dim_alpha(
+            button.help(blocker.reason(&label.to_lowercase())).build(k),
             true,
             0.45,
         ),

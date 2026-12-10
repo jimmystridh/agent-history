@@ -66,10 +66,10 @@ enum Commands {
     /// Rename a session (update summary) (Claude Code, Codex)
     Rename(rename::RenameArgs),
 
-    /// Archive a session (Claude Code, Codex)
+    /// Archive a session (Claude Code, Codex, Antigravity)
     Archive(archive::ArchiveArgs),
 
-    /// Restore an archived session (Claude Code, Codex)
+    /// Restore an archived session (Claude Code, Codex, Antigravity)
     Unarchive(unarchive::UnarchiveArgs),
 
     /// Duplicate a session (Claude Code, Codex)

@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use agent_history_lib::{
-    AgentHistory, ConversationMeta, Harness, HistoryRoots, IndexProgress, Part, ProjectResolver,
-    SearchHit, SessionOperation, SessionScope, Settings, TailChange, Transcript,
+    AgentHistory, Blocker, ConversationMeta, Harness, HistoryRoots, IndexProgress, Part,
+    ProjectResolver, SearchHit, SessionOperation, SessionScope, Settings, TailChange, Transcript,
 };
 use rune::TextEdit;
 use rune_kit::shell::PaneState;
@@ -199,7 +199,7 @@ pub struct App {
     next_toast: u64,
     pub stars: HashSet<SessionKey>,
     /// The row under the pointer, and the app that has it open, if any.
-    pub hovered: Option<(SessionKey, Option<&'static str>)>,
+    pub hovered: Option<(SessionKey, Option<Blocker>)>,
     pub theme: Theme,
     /// Whether search also reads Tool call output (ADR 0004: opt-in).
     pub search_tool_output: bool,
@@ -877,19 +877,20 @@ impl App {
             }
             return;
         }
-        let open_in = self
+        let blocker = self
             .catalog
             .get(key)
-            .and_then(|entry| self.history().open_in(&entry.meta));
-        self.hovered = Some((key.clone(), open_in));
+            .and_then(|entry| self.history().blocker(&entry.meta));
+        self.hovered = Some((key.clone(), blocker));
     }
 
-    /// The app that has `key` open, as checked when the pointer arrived.
-    pub fn hovered_open_in(&self, key: &SessionKey) -> Option<&'static str> {
+    /// What keeps `key` from being changed, as checked when the pointer
+    /// arrived.
+    pub fn hovered_blocker(&self, key: &SessionKey) -> Option<Blocker> {
         self.hovered
             .as_ref()
             .filter(|(hovered, _)| hovered == key)
-            .and_then(|(_, open_in)| *open_in)
+            .and_then(|(_, blocker)| *blocker)
     }
 
     // ----- settings -----

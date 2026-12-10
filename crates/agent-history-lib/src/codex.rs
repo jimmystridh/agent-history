@@ -105,6 +105,7 @@ impl CodexReader {
             git_branch: header.git_branch,
             model: transcript.turns.iter().find_map(|turn| turn.model.clone()),
             kind: SessionKind::File,
+            archived: false,
         };
         Ok((meta, transcript))
     }
@@ -153,6 +154,7 @@ fn meta_from_thread(row: &ThreadRow, file: PathBuf) -> ConversationMeta {
         git_branch: row.git_branch.clone(),
         model: row.model.clone(),
         kind: SessionKind::File,
+        archived: false,
     }
 }
 
@@ -233,6 +235,7 @@ fn scan_rollout_head(path: &Path) -> Option<ConversationMeta> {
         git_branch,
         model: None,
         kind: SessionKind::File,
+        archived: false,
     })
 }
 

@@ -129,8 +129,8 @@ impl AgentHistory {
         self.list_sessions_in_scope(SessionScope::Live, filter)
     }
 
-    /// List sessions from a concrete source scope. Only Claude Code and Codex
-    /// have an archive.
+    /// List sessions from a concrete source scope. Claude Code, Codex and
+    /// Antigravity have an archive.
     pub fn list_sessions_in_scope(
         &self,
         scope: SessionScope,
@@ -189,6 +189,9 @@ impl AgentHistory {
         }
         if want(Harness::Codex) {
             out.extend(self.codex.list_archived().unwrap_or_default());
+        }
+        if want(Harness::Antigravity) {
+            out.extend(self.antigravity.list_archived().unwrap_or_default());
         }
         out
     }

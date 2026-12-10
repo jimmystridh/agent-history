@@ -5,7 +5,7 @@ Decisions from the design interview that are not recorded as ADRs. Terms are def
 ## Scope
 
 - A native desktop browser for Sessions from every Harness, built on Rune + `rune-kit` (ADR 0002), styled with `rune-theme-opencode` (OpenCode desktop look), light and dark following the system.
-- Full action parity with the TUI. Claude Code and Codex support every mutation (rename, archive/unarchive, duplicate, repath); Droid and OpenCode support what they support today. Actions a Session does not support are **hidden**, driven by a capability query in the library shared by TUI, `ah` and GUI.
+- Full action parity with the TUI. Claude Code and Codex support every mutation (rename, archive/unarchive, duplicate, repath); Antigravity supports archive/unarchive; Droid and OpenCode support what they support today. Actions a Session does not support are **hidden**, driven by a capability query in the library shared by TUI, `ah` and GUI.
 - macOS first. The TUI and `ah` stay cross-platform, first-class, and are migrated onto the shared library services rather than replaced.
 
 ## Packaging
@@ -20,6 +20,7 @@ Decisions from the design interview that are not recorded as ADRs. Terms are def
 - **Projects**: Working directory → git repository root (linked worktrees resolve to their main repository via `.git` → `commondir`); fall back to the Working directory; Sessions with none go to an "Unknown" Project. Resolution is cached and runs off the UI thread.
 - **Child Sessions**: listed only through their parent; search hits inside a child surface on the parent; mutations of a parent carry its children; children are never mutated alone.
 - **Codex** (ADR 0003): metadata from `state_5.sqlite`, Transcripts from rollouts, list = union; direct writes with the five safeguards.
+- **Antigravity archive**: Antigravity's own flag. Archive and restore set or clear `archived` and `archival_status_timestamp` in `<app>/annotations/<id>.pbtxt` (protobuf text format, created when missing) for the conversation and its Child Sessions, leaving every other field byte-for-byte; the reader sorts conversations into live or archived by that flag and prefers an annotation `title`. Refused for the whole family while a member is busy (summaries `not_fully_idle`, or its `.db` written in the last 30 s) and for annotation syntax the editor does not know; the original is backed up to `backups/antigravity/<id>/`, written atomically, and re-read afterwards to catch Antigravity writing its cached copy over it.
 - **Search** (ADR 0004): FTS5 trigram index over text, thinking and Tool call inputs; tool output only on explicit opt-in.
 - **Resume**: per-Harness resume command built in the library; the GUI launches it in an external terminal (Ghostty first, then iTerm2, Terminal.app; others later) or copies `cd '<dir>' && <command>` to the clipboard.
 - **HTML export** moves from the TUI into the library.
@@ -36,7 +37,7 @@ Decisions from the design interview that are not recorded as ADRs. Terms are def
   - *By Project*: collapsible Projects ordered by most recent Session, Top-level Sessions beneath.
   - *By Date* ("Recent"): flat list with Today / Yesterday / This week / Earlier headers, Project name as a muted second line. A "Sort by" picker switches between last activity (Updated) and start time (Created); the choice applies to ordering, date headers and row times, and is remembered.
   - Row: name, Harness glyph, relative time, Live Session dot; a filled star before the time on Starred rows. An **Archived** entry at the bottom switches to the archive scope.
-  - On hover (the selected row too), a star toggle and an archive box take the time's place without reflowing the row. Harnesses without archiving show only the star; a Session open in Codex shows the box dimmed with "Open in Codex: close it there to archive". In the archive scope the box is a restore button.
+  - On hover (the selected row too), a star toggle and an archive box take the time's place without reflowing the row. Harnesses without archiving show only the star; a Session open in Codex shows the box dimmed with "Open in Codex: close it there to archive", and a running Antigravity conversation with "Still running in Antigravity: wait until it is idle to archive". In the archive scope the box is a restore button.
   - *Starred*: in both modes, live Starred Sessions leave their usual place for a collapsible "Starred" group at the top, newest first; it is absent when nothing live is starred. Archiving keeps the Star and restoring brings the Session back to Starred.
   - Order is last activity, re-sorted only when the sidebar has been idle (no hover/scroll/focus) for ~2 s, with an animated reorder; the selected row keeps its screen position.
 - **Header**: Session name, Harness badge, Project · git branch · model · started · duration, `⋯` actions menu (also the sidebar row context menu): Star/Remove star, Resume ▸ (terminal / copy command), Rename, Archive/Unarchive, Duplicate, Repath, Transfer ▸, Export HTML, Reveal in Finder, Copy id. A filled star by the title of a Starred Session unstars it. A details popover shows file path, id and other metadata.
