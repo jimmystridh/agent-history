@@ -2,12 +2,14 @@
 
 use rune::{col, row, text, Cursor, El, Key, KeyEvent, Tx};
 use rune_kit::{
-    Button, ButtonVariant, Dialog as KitDialog, Kit, SegmentedControl, Switch, TextInput, Toast,
+    Badge, BadgeVariant, Button, ButtonVariant, Dialog as KitDialog, Kit, Progress,
+    SegmentedControl, Switch, TextInput, Toast,
 };
 use rune_theme_opencode::icons;
 
 use crate::catalog::relative_time;
 use crate::labeling::PaletteQuery;
+use crate::semantic::{megabytes, SemanticView};
 use crate::state::{App, Dialog, IndexStatus, Theme};
 use crate::view::{harness_mark, labels};
 use agent_history_lib::Terminal;
@@ -16,8 +18,20 @@ const PALETTE_ROWS: usize = 40;
 
 pub fn palette(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
     let Some(palette) = &s.palette else { return };
+    let similar_title = palette
+        .similar_to
+        .as_ref()
+        .and_then(|key| s.catalog.get(key))
+        .map(|entry| entry.title.clone());
+    let placeholder = match &similar_title {
+        Some(_) => "Type to search instead".to_string(),
+        None if s.semantic.is_on() => {
+            "Search by words or meaning; \"quotes\" for exact words; label: narrows".to_string()
+        }
+        None => "Search titles, projects and transcripts; label: narrows".to_string(),
+    };
     let input = TextInput::new(&palette.edit)
-        .placeholder("Search titles, projects and transcripts; label: narrows")
+        .placeholder(placeholder)
         .leading_icon(&icons::MAGNIFYING_GLASS)
         .large()
         .plain()
@@ -109,6 +123,13 @@ pub fn palette(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
             if let Some((snippet, matches)) = &hit.snippet {
                 body = body.child(highlighted(snippet, matches, k));
             }
+            let similar_tag = (hit.by_meaning && palette.similar_to.is_none()).then(|| {
+                Badge::new("Similar")
+                    .variant(BadgeVariant::Subtle)
+                    .build(k)
+                    .key(format!("palette-similar/{}", hit.key.row_key()))
+                    .mt(2.0)
+            });
             Some(
                 row()
                     .key(format!("palette-hit/{}", hit.key.row_key()))
@@ -127,13 +148,19 @@ pub fn palette(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
                     .role("option")
                     .on_press(move |s: &mut App, tx: &mut Tx| open_hit(s, i, tx))
                     .child(harness_mark(entry.meta.harness, 16.0, k).mt(2.0))
-                    .child(body),
+                    .child(body.grow(1.0))
+                    .children(similar_tag),
             )
         })
         .collect();
     let query_len = palette.edit.text.trim().chars().count();
     let status = match &s.index {
-        _ if query_len > 0 && query_len < 3 => {
+        _ if query_len == 0 && similar_title.is_some() => format!(
+            "{} sessions similar in meaning to “{}”",
+            palette.hits.len(),
+            similar_title.as_deref().unwrap_or_default()
+        ),
+        _ if query_len > 0 && query_len < 3 && !s.semantic.is_on() => {
             "Type three characters to search transcripts".to_string()
         }
         IndexStatus::Starting => "Preparing transcript search…".to_string(),
@@ -144,6 +171,12 @@ pub fn palette(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
         IndexStatus::Ready => format!("{} results", palette.hits.len()),
         IndexStatus::Failed(error) => format!("Transcript search unavailable: {error}"),
     };
+    let status = match &s.semantic {
+        SemanticView::Embedding { done, total } if *total > 0 && query_len > 0 => {
+            format!("{status} · meaning search covers {done} of {total} new sessions so far")
+        }
+        _ => status,
+    };
     let status = match palette.scanned {
         Some((scanned, total)) if scanned < total => {
             format!("{status} · reading tool output {scanned} of {total}")
@@ -153,9 +186,13 @@ pub fn palette(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
     };
     let list = if rows.is_empty() {
         col().w_full().py(24.0).items_center().child(
-            text("No matching sessions")
-                .font(k.ty.ui)
-                .color(k.c.text_faint),
+            text(if similar_title.is_some() && query_len == 0 {
+                "No similar sessions yet"
+            } else {
+                "No matching sessions"
+            })
+            .font(k.ty.ui)
+            .color(k.c.text_faint),
         )
     } else {
         col()
@@ -447,6 +484,8 @@ fn settings_dialog(
         .children(commands)
         .child(section("Labels"))
         .child(labels::settings_list(s, form, k))
+        .child(section("Semantic search"))
+        .child(semantic_settings(s, k))
         .child(section("Transcript search"))
         .child(
             row()
@@ -502,6 +541,110 @@ fn settings_dialog(
         })
         .child(body)
         .build(k, layer);
+}
+
+/// Settings › Semantic search: what it is, its state, and the buttons that
+/// turn it on, rebuild it, or delete it.
+fn semantic_settings(s: &App, k: &'static Kit) -> El {
+    let about = text(format!(
+        "Also finds sessions by meaning, in Swedish and English. Downloads a {} model once; \
+         everything runs on this Mac and nothing is sent anywhere.",
+        megabytes(agent_history_lib::SemanticSearch::download_bytes())
+    ))
+    .font(k.ty.small)
+    .color(k.c.text_faint)
+    .wrap();
+    let state = match (&s.semantic, s.semantic_confirm_remove) {
+        (SemanticView::Ready { .. } | SemanticView::Embedding { .. }, true) => format!(
+            "Remove deletes the model and index ({}). Click Remove again to confirm.",
+            megabytes(s.semantic_search.disk_bytes())
+        ),
+        (SemanticView::Ready { sessions }, false) if s.demo.is_none() => format!(
+            "On · {sessions} sessions embedded · {}",
+            megabytes(s.semantic_search.disk_bytes())
+        ),
+        (view, _) => view.describe(),
+    };
+    let button = |label: &str, variant: ButtonVariant, key: &str, act: fn(&mut App)| {
+        Button::new(label)
+            .variant(variant)
+            .on_press(move |s: &mut App| act(s))
+            .build(k)
+            .key(format!("settings-semantic-{key}"))
+    };
+    let buttons: Vec<El> = match &s.semantic {
+        SemanticView::Unavailable => Vec::new(),
+        SemanticView::Off => vec![button(
+            "Turn on",
+            ButtonVariant::Neutral,
+            "on",
+            App::turn_on_semantic,
+        )],
+        SemanticView::Failed(_) => vec![
+            button(
+                "Try again",
+                ButtonVariant::Neutral,
+                "on",
+                App::turn_on_semantic,
+            ),
+            button(
+                "Remove",
+                ButtonVariant::Ghost,
+                "remove",
+                App::remove_semantic,
+            ),
+        ],
+        SemanticView::Downloading { .. } => vec![button(
+            "Cancel",
+            ButtonVariant::Ghost,
+            "remove",
+            App::remove_semantic,
+        )],
+        SemanticView::Embedding { .. } | SemanticView::Ready { .. } => vec![
+            button(
+                "Rebuild",
+                ButtonVariant::Ghost,
+                "rebuild",
+                App::rebuild_semantic,
+            ),
+            button(
+                "Remove",
+                if s.semantic_confirm_remove {
+                    ButtonVariant::Danger
+                } else {
+                    ButtonVariant::Ghost
+                },
+                "remove",
+                App::remove_semantic,
+            ),
+        ],
+    };
+    col()
+        .key("settings-semantic")
+        .w_full()
+        .gap(8.0)
+        .child(about)
+        .child(
+            row()
+                .w_full()
+                .gap(12.0)
+                .center_y()
+                .justify_between()
+                .child(
+                    text(state)
+                        .key("settings-semantic-state")
+                        .font(k.ty.small)
+                        .color(k.c.text_muted)
+                        .wrap()
+                        .shrink(),
+                )
+                .child(row().gap(6.0).children(buttons)),
+        )
+        .children(s.semantic.progress().map(|fraction| {
+            Progress::new(Some(fraction))
+                .build(k)
+                .key("settings-semantic-progress")
+        }))
 }
 
 pub fn find_bar(s: &App, k: &'static Kit) -> El {
@@ -561,9 +704,28 @@ pub fn find_bar(s: &App, k: &'static Kit) -> El {
 }
 
 pub fn toasts(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
-    if s.toasts.is_empty() {
+    if s.toasts.is_empty() && !s.semantic_prompt {
         return;
     }
+    let offer = s.semantic_prompt.then(|| {
+        Toast::new("semantic-offer", "Find sessions by meaning")
+            .description(format!(
+            "Semantic search also finds sessions about what you're looking for, in Swedish and \
+             English. It downloads a {} model once and runs on this Mac; nothing is sent \
+             anywhere. You can turn it on later in Settings.",
+            megabytes(agent_history_lib::SemanticSearch::download_bytes())
+        ))
+            .icon(k, &icons::MAGNIFYING_GLASS)
+            .action(k, "Turn on", true, |s: &mut App, _: &mut Tx| {
+                s.turn_on_semantic()
+            })
+            .action(k, "Not now", false, |s: &mut App, _: &mut Tx| {
+                s.dismiss_semantic_prompt()
+            })
+            .on_close(|s: &mut App| s.dismiss_semantic_prompt())
+            .width(380.0)
+            .build(k)
+    });
     let toasts = s.toasts.iter().map(|toast| {
         let mut built = Toast::new(format!("toast/{}", toast.id), toast.title.clone());
         if let Some(detail) = &toast.detail {
@@ -588,6 +750,7 @@ pub fn toasts(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
             .pin(None, None, Some(20.0), Some(20.0))
             .gap(8.0)
             .items_end()
+            .children(offer)
             .children(toasts),
     );
 }

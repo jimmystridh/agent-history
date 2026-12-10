@@ -7,10 +7,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use agent_history_lib::semantic::{
+    self, Meaning, SearchMode, SemanticEvent, SemanticRequest, SemanticWorker,
+};
 use agent_history_lib::{
     AgentHistory, AntigravityReader, Blocker, ConversationMeta, HistoryRoots, IndexProgress,
-    ProjectResolver, SearchHit, SearchIndex, SessionLocator, SessionScope, SyncStats, TailChange,
-    Transcript,
+    ProjectResolver, SearchHit, SearchIndex, SemanticSearch, SemanticStatus, SessionLocator,
+    SessionScope, SyncStats, TailChange, Transcript,
 };
 use rune::Waker;
 
@@ -27,6 +30,10 @@ const CATALOG_FALLBACK: Duration = Duration::from_secs(60);
 const TAIL_INTERVAL: Duration = Duration::from_millis(250);
 /// How often the search index catches up with the history.
 const INDEX_INTERVAL: Duration = Duration::from_secs(60);
+/// How often the semantic index embeds new and changed Sessions.
+const SEMANTIC_INTERVAL: Duration = Duration::from_secs(120);
+/// Search hits asked of each index.
+const SEARCH_HITS: usize = 50;
 
 pub enum Message {
     Catalog {
@@ -54,6 +61,12 @@ pub enum Message {
         query: String,
         hits: Vec<SearchHit>,
     },
+    /// Sessions closest in meaning to `key`.
+    SimilarResults {
+        key: SessionKey,
+        hits: Vec<SearchHit>,
+    },
+    Semantic(SemanticEvent),
     ToolOutputScan {
         query: String,
         scanned: usize,
@@ -68,6 +81,8 @@ pub enum Message {
 
 pub struct SearchRequest {
     pub query: String,
+    /// Asks for the Sessions closest in meaning to this one instead.
+    pub similar_to: Option<SessionKey>,
     /// Sessions to read for matches in Tool call output, most relevant
     /// first; `None` searches the index only.
     pub tool_output: Option<Arc<Vec<ConversationMeta>>>,
@@ -168,6 +183,7 @@ pub struct Workers {
     blockers: Option<Sender<(SessionKey, ConversationMeta)>>,
     rebuild: Option<Sender<()>>,
     index: Arc<Mutex<Option<Arc<SearchIndex>>>>,
+    semantic: Option<Arc<SemanticWorker>>,
     /// Whether an open Session keeps following appends after its first read.
     pub follow: bool,
 }
@@ -178,6 +194,7 @@ impl Workers {
         roots: &HistoryRoots,
         scope: SessionScope,
         background: bool,
+        semantic: SemanticSearch,
     ) -> Self {
         let (tx, inbox) = mpsc::channel();
         let waker = Arc::new(OnceLock::new());
@@ -202,11 +219,15 @@ impl Workers {
             blockers: None,
             rebuild: None,
             index: Arc::new(Mutex::new(None)),
+            semantic: None,
             follow: true,
         };
         if background {
             workers.spawn_catalog(scope, catalog_requests);
             workers.spawn_index();
+            if semantic.status() != SemanticStatus::Unavailable {
+                workers.spawn_semantic(semantic);
+            }
             workers.spawn_search();
             workers.spawn_blockers();
         }
@@ -323,11 +344,32 @@ impl Workers {
             .expect("spawn index worker");
     }
 
+    fn spawn_semantic(&mut self, semantic: SemanticSearch) {
+        let outbox = self.outbox();
+        self.semantic = Some(Arc::new(SemanticWorker::spawn(
+            self.history.clone(),
+            semantic,
+            SEMANTIC_INTERVAL,
+            move |event| {
+                outbox.send(Message::Semantic(event));
+            },
+        )));
+    }
+
+    /// Turns semantic search on or off, or rebuilds its index; progress and
+    /// results arrive as `Message::Semantic`.
+    pub fn semantic(&self, request: SemanticRequest) {
+        if let Some(worker) = &self.semantic {
+            worker.request(request);
+        }
+    }
+
     pub(crate) fn spawn_search(&mut self) {
         let (tx, requests) = mpsc::channel::<SearchRequest>();
         self.search = Some(tx);
         let outbox = self.outbox();
         let shared = self.index.clone();
+        let semantic = self.semantic.clone();
         let history = self.history.clone();
         thread::Builder::new()
             .name("search".into())
@@ -340,9 +382,42 @@ impl Workers {
                     while let Ok(newer) = requests.try_recv() {
                         request = newer;
                     }
+                    let handles = semantic.as_ref().and_then(|worker| worker.handles());
+                    if let Some(key) = request.similar_to {
+                        let hits = handles
+                            .and_then(|handles| {
+                                handles
+                                    .index
+                                    .similar(key.harness, &key.id, SEARCH_HITS)
+                                    .ok()
+                            })
+                            .map(semantic::hybrid::meaning_hits)
+                            .unwrap_or_default();
+                        if !outbox.send(Message::SimilarResults { key, hits }) {
+                            return;
+                        }
+                        continue;
+                    }
                     let index = shared.lock().unwrap().clone();
                     let hits = match index {
-                        Some(index) => index.search(&request.query, 50).unwrap_or_default(),
+                        Some(index) => {
+                            let mut embedder = handles.as_ref().map(|h| h.embedder.clone());
+                            let meaning = handles.as_ref().zip(embedder.as_mut()).map(
+                                |(handles, embedder)| Meaning {
+                                    index: &handles.index,
+                                    embedder,
+                                },
+                            );
+                            semantic::hybrid::search(
+                                &index,
+                                meaning,
+                                &request.query,
+                                SearchMode::Both,
+                                SEARCH_HITS,
+                                None,
+                            )
+                            .unwrap_or_default()
+                        }
                         None => Vec::new(),
                     };
                     let query = request.query.clone();

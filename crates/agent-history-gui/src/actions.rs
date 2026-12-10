@@ -106,6 +106,11 @@ fn session_menu(s: &App, key: &SessionKey) -> Option<PopupMenu> {
             .separator()
             .item(change("unarchive", "Restore from archive"));
     }
+    if s.semantic.is_on() {
+        menu = menu
+            .separator()
+            .item(PopupItem::new("similar", "Find similar sessions"));
+    }
     menu = menu
         .separator()
         .item(PopupItem::new("export", "Export as HTML"))
@@ -160,6 +165,7 @@ pub fn perform(s: &mut App, key: &SessionKey, action: &str, tx: &mut Tx) {
             });
         }
         "star" => s.toggle_star(key),
+        "similar" => s.find_similar(key),
         "labels" => s.open_label_picker(key),
         _ if action.starts_with("label:") => s.toggle_label(key, &action["label:".len()..]),
         "archive" => {

@@ -1,9 +1,11 @@
 //! Named states for `--snap --scene NAME --demo`: the golden screenshots.
 
+use agent_history_lib::semantic::{self, Meaning, SearchMode, SemanticIndex, WordHashEmbedder};
 use agent_history_lib::{SearchIndex, SessionScope};
 
 use crate::blocks::BlockKind;
 use crate::catalog::{RecentOrder, SidebarMode};
+use crate::semantic::SemanticView;
 use crate::state::{App, ChildState, IndexStatus};
 
 type Scene = (&'static str, fn(&mut App));
@@ -21,7 +23,10 @@ pub const SCENES: &[Scene] = &[
     ("codex", |s| open(s, "Fix flaky webhook")),
     ("antigravity", |s| open(s, "Fix flaky retry test")),
     ("palette", palette),
-    ("settings", |s| s.open_settings()),
+    ("settings", |s| {
+        semantic_demo(s);
+        s.open_settings();
+    }),
     ("archive", archive),
     ("find", find),
     ("starred", starred),
@@ -45,6 +50,12 @@ pub const SCENES: &[Scene] = &[
         label_demo(s);
         s.open_settings();
     }),
+    ("semantic-offer", |s| {
+        s.semantic = SemanticView::Off;
+        s.semantic_prompt = true;
+    }),
+    ("semantic-search", semantic_search),
+    ("similar", similar),
     ("label-search", |s| {
         label_demo(s);
         s.open_palette();
@@ -196,4 +207,75 @@ fn find(s: &mut App) {
         find.edit = rune::TextEdit::new("backoff");
     }
     s.refresh_find();
+}
+
+/// The demo history embedded with the stand-in model, as if semantic search
+/// had been on for a while.
+fn semantic_demo(s: &mut App) -> Option<SemanticIndex> {
+    let history = s.workers.history.clone();
+    let index = s.semantic_search.open_index().ok()?;
+    let mut sessions = history.list_sessions(None);
+    sessions.extend(history.list_archived_sessions(None));
+    index
+        .sync(
+            &history,
+            &sessions,
+            &mut WordHashEmbedder,
+            |_| {},
+            &Default::default(),
+        )
+        .ok()?;
+    s.semantic = SemanticView::Ready {
+        sessions: index.stats().ok()?.sessions,
+    };
+    Some(index)
+}
+
+/// A search whose words only some sessions have all of: the rest are found
+/// by meaning and tagged Similar.
+fn semantic_search(s: &mut App) {
+    const QUERY: &str = "flaky test";
+    let Some(semantic_index) = semantic_demo(s) else {
+        return;
+    };
+    s.open_palette();
+    if let Some(palette) = &mut s.palette {
+        palette.edit = rune::TextEdit::new(QUERY);
+        palette.edit.focused = true;
+    }
+    s.update_palette();
+    let history = s.workers.history.clone();
+    let Ok(words) = SearchIndex::open_for(&history) else {
+        return;
+    };
+    let mut sessions = history.list_sessions(None);
+    sessions.extend(history.list_archived_sessions(None));
+    if words.sync(&history, &sessions, |_| {}).is_err() {
+        return;
+    }
+    s.index = IndexStatus::Ready;
+    let meaning = Meaning {
+        index: &semantic_index,
+        embedder: &mut WordHashEmbedder,
+    };
+    if let Ok(hits) =
+        semantic::hybrid::search(&words, Some(meaning), QUERY, SearchMode::Both, 20, None)
+    {
+        s.apply_search_results(QUERY.into(), hits);
+    }
+}
+
+/// "Find similar sessions" on an open session.
+fn similar(s: &mut App) {
+    let Some(index) = semantic_demo(s) else {
+        return;
+    };
+    open(s, "Fix flaky webhook");
+    let Some(key) = s.selected.clone() else {
+        return;
+    };
+    s.find_similar(&key);
+    if let Ok(hits) = index.similar(key.harness, &key.id, 20) {
+        s.apply_similar_results(key, semantic::hybrid::meaning_hits(hits));
+    }
 }

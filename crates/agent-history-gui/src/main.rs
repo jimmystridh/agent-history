@@ -9,6 +9,7 @@ mod catalog;
 mod labeling;
 mod links;
 mod scenes;
+mod semantic;
 mod state;
 mod view;
 mod workers;

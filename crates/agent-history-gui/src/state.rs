@@ -5,8 +5,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use agent_history_lib::{
-    AgentHistory, Blocker, ConversationMeta, Harness, HistoryRoots, IndexProgress, LabelBook, Part,
-    ProjectResolver, SearchHit, SessionOperation, SessionScope, Settings, TailChange, Transcript,
+    AgentHistory, Blocker, ConversationMeta, FoundBy, Harness, HistoryRoots, IndexProgress,
+    LabelBook, Part, ProjectResolver, SearchHit, SemanticSearch, SessionOperation, SessionScope,
+    Settings, TailChange, Transcript,
 };
 use rune::TextEdit;
 use rune_kit::shell::PaneState;
@@ -15,6 +16,7 @@ use serde_json::{json, Map, Value};
 use crate::blocks::{self, Block, BlockKind};
 use crate::catalog::{self, Catalog, Entry, RecentOrder, SessionKey, SidebarItem, SidebarMode};
 use crate::labeling::{LabelFilter, LabelMatch, LabelPicker, PaletteQuery};
+use crate::semantic::SemanticView;
 use crate::workers::{ActionOutcome, Message, SearchRequest, Workers};
 
 /// The sidebar re-sorts only after this long without pointer or keys on it.
@@ -24,7 +26,7 @@ const TOAST_SECONDS: f64 = 4.0;
 const LONG_TOAST_SECONDS: f64 = 10.0;
 /// Diffs up to this many changed lines start expanded.
 const OPEN_DIFF_LINES: usize = 40;
-const SETTINGS_SECTION: &str = "desktop";
+pub(crate) const SETTINGS_SECTION: &str = "desktop";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Theme {
@@ -115,6 +117,8 @@ impl OpenSession {
 pub struct PaletteHit {
     pub key: SessionKey,
     pub snippet: Option<(String, Vec<std::ops::Range<usize>>)>,
+    /// Found by meaning only, not by the query's words (ADR 0006).
+    pub by_meaning: bool,
 }
 
 pub struct Palette {
@@ -127,6 +131,9 @@ pub struct Palette {
     pub answered: String,
     /// Sessions read so far, of all, by the tool-output scan for `answered`.
     pub scanned: Option<(usize, usize)>,
+    /// Lists the Sessions closest in meaning to this one, until a query is
+    /// typed.
+    pub similar_to: Option<SessionKey>,
 }
 
 pub struct Find {
@@ -219,6 +226,15 @@ pub struct App {
     /// Whether search also reads Tool call output (ADR 0004: opt-in).
     pub search_tool_output: bool,
     pub index: IndexStatus,
+    /// Where semantic search keeps its model and index (ADR 0006).
+    pub semantic_search: SemanticSearch,
+    pub semantic: SemanticView,
+    /// The first-start card offering semantic search.
+    pub semantic_prompt: bool,
+    /// Remove was clicked once in Settings; the next click deletes.
+    pub semantic_confirm_remove: bool,
+    /// Turned on from this window: say so once it's ready.
+    pub semantic_announce: bool,
     /// Session to select once a refreshed list contains it.
     pending_select: Option<SessionKey>,
 }
@@ -247,6 +263,16 @@ impl App {
             .copied()
             .find(|h| h.badge() == text("harness_filter"));
         let history = Arc::new(AgentHistory::with_roots(roots.clone()));
+        let semantic_search = match &demo {
+            Some(_) => SemanticSearch::with_stand_in_model(history.data_dir()),
+            None => SemanticSearch::for_history(&history),
+        };
+        let semantic = SemanticView::initial(&semantic_search);
+        let semantic_prompt = semantic == SemanticView::Off
+            && !section
+                .get(crate::semantic::PROMPT_DISMISSED)
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
         let scope = SessionScope::Live;
         let mode = SidebarMode::from_setting(&text("sidebar_mode"));
         let recent_order = RecentOrder::from_setting(&text("recent_order"));
@@ -272,7 +298,7 @@ impl App {
             .and_then(Value::as_bool)
             .unwrap_or(true);
         Self {
-            workers: Workers::start(history, &roots, scope, background),
+            workers: Workers::start(history, &roots, scope, background, semantic_search.clone()),
             roots,
             settings,
             demo,
@@ -308,6 +334,11 @@ impl App {
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
             index: IndexStatus::Starting,
+            semantic_search,
+            semantic,
+            semantic_prompt,
+            semantic_confirm_remove: false,
+            semantic_announce: false,
             pending_select: None,
         }
     }
@@ -483,6 +514,8 @@ impl App {
                 true
             }
             Message::SearchResults { query, hits } => self.apply_search_results(query, hits),
+            Message::SimilarResults { key, hits } => self.apply_similar_results(key, hits),
+            Message::Semantic(event) => self.apply_semantic_event(event),
             Message::ToolOutputScan {
                 query,
                 scanned,
@@ -789,12 +822,16 @@ impl App {
             suggestions: Vec::new(),
             answered: String::new(),
             scanned: None,
+            similar_to: None,
         });
         self.update_palette();
     }
 
     pub fn update_palette(&mut self) {
         let Some(palette) = &self.palette else { return };
+        if palette.similar_to.is_some() && palette.edit.text.is_empty() {
+            return;
+        }
         let parsed = PaletteQuery::parse(&palette.edit.text);
         let query = parsed.text.clone();
         let title_hits = self.title_hits(&parsed);
@@ -816,6 +853,7 @@ impl App {
             palette.suggestions = suggestions;
             palette.selected = 0;
             palette.scanned = None;
+            palette.similar_to = None;
         }
         if query.chars().count() >= 3 {
             let tool_output = self.search_tool_output.then(|| {
@@ -828,7 +866,11 @@ impl App {
                     .collect();
                 Arc::new(sessions)
             });
-            self.workers.search(SearchRequest { query, tool_output });
+            self.workers.search(SearchRequest {
+                query,
+                similar_to: None,
+                tool_output,
+            });
         }
     }
 
@@ -847,6 +889,7 @@ impl App {
             .map(|entry| PaletteHit {
                 key: entry.key(),
                 snippet: None,
+                by_meaning: false,
             })
             .collect()
     }
@@ -872,6 +915,7 @@ impl App {
                 seen.insert(key.clone()).then_some(PaletteHit {
                     key,
                     snippet: Some((hit.snippet, hit.matches)),
+                    by_meaning: hit.found_by == FoundBy::Meaning,
                 })
             })
             .collect();
