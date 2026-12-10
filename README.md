@@ -16,7 +16,7 @@ searching, and mutating supported sessions.
 
 | Harness | Source |
 | --- | --- |
-| Claude Code | `~/.claude/projects/**/<sessionId>.jsonl` |
+| Claude Code | `~/.claude/projects/**/<sessionId>.jsonl`; also the Claude desktop app's Cowork sessions and Code-tab titles from `~/Library/Application Support/Claude` (read-only) |
 | OpenAI Codex CLI | `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` |
 | Factory Droid | `~/.factory/sessions/<encoded-path>/*.jsonl` and `~/.factory/missions/<uuid>/` |
 | OpenCode | `~/.local/share/opencode/opencode.db` |

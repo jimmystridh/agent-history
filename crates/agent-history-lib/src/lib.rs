@@ -26,6 +26,7 @@ mod injected;
 
 pub mod antigravity;
 pub mod antigravity_write;
+pub mod claude_desktop;
 pub mod codex;
 pub mod codex_store;
 pub mod codex_write;
@@ -57,6 +58,7 @@ pub mod writer;
 
 pub use antigravity::AntigravityReader;
 pub use antigravity_write::AntigravityWriter;
+pub use claude_desktop::ClaudeDesktop;
 pub use codex::CodexReader;
 pub use codex_store::CodexHome;
 pub use codex_write::{CodexChange, CodexWriter};

@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::antigravity::AntigravityReader;
+use crate::claude_desktop::ClaudeDesktop;
 use crate::codex::CodexReader;
 use crate::codex_store::CodexHome;
 use crate::error::{HistoryError, Result};
@@ -23,15 +24,22 @@ pub struct HistoryRoots {
     pub opencode_db: PathBuf,
     /// `~/.gemini`, home of the Antigravity IDE and CLI.
     pub gemini_home: PathBuf,
+    /// The Claude desktop app's folder, which keeps its Cowork sessions and
+    /// the titles of its Code-tab sessions.
+    pub claude_desktop: PathBuf,
     /// agent-history's own data: search index, backups.
     pub data_dir: PathBuf,
 }
 
 impl HistoryRoots {
     pub fn discover() -> Self {
+        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from(""));
         Self {
             data_dir: crate::paths::data_dir(),
-            ..Self::under_home(&dirs::home_dir().unwrap_or_else(|| PathBuf::from("")))
+            claude_desktop: dirs::config_dir()
+                .map(|config| config.join("Claude"))
+                .unwrap_or_else(|| Self::desktop_under(&home)),
+            ..Self::under_home(&home)
         }
     }
 
@@ -47,8 +55,17 @@ impl HistoryRoots {
                 .join("opencode")
                 .join("opencode.db"),
             gemini_home: home.join(".gemini"),
+            claude_desktop: Self::desktop_under(home),
             data_dir: home.join(".local").join("share").join("agent-history"),
         }
+    }
+}
+
+impl HistoryRoots {
+    fn desktop_under(home: &Path) -> PathBuf {
+        home.join("Library")
+            .join("Application Support")
+            .join("Claude")
     }
 }
 
@@ -60,6 +77,7 @@ pub struct AgentHistory {
     factory: FactoryReader,
     opencode: OpenCodeReader,
     antigravity: AntigravityReader,
+    claude_desktop: ClaudeDesktop,
     data_dir: PathBuf,
 }
 
@@ -76,6 +94,7 @@ impl AgentHistory {
             factory: FactoryReader::with_root(roots.factory_home),
             opencode: OpenCodeReader::with_db(roots.opencode_db),
             antigravity: AntigravityReader::with_home(roots.gemini_home),
+            claude_desktop: ClaudeDesktop::at(roots.claude_desktop),
             data_dir: roots.data_dir,
         }
     }
@@ -129,6 +148,10 @@ impl AgentHistory {
         &self.antigravity
     }
 
+    pub fn claude_desktop(&self) -> &ClaudeDesktop {
+        &self.claude_desktop
+    }
+
     /// List sessions from all harnesses, optionally filtered to one harness.
     pub fn list_sessions(&self, filter: Option<Harness>) -> Vec<ConversationMeta> {
         self.list_sessions_in_scope(SessionScope::Live, filter)
@@ -152,9 +175,14 @@ impl AgentHistory {
         let want = |h: Harness| filter.is_none_or(|f| f == h);
 
         if want(Harness::Claude) {
-            if let Ok(list) = self.claude.list_conversations() {
+            if let Ok(mut list) = self.claude.list_conversations() {
+                let mut titles = self.claude_desktop.code_titles();
+                for meta in list.iter_mut().filter(|meta| meta.custom_title.is_none()) {
+                    meta.custom_title = titles.remove(&meta.id);
+                }
                 out.extend(list);
             }
+            out.extend(self.claude_desktop.cowork_sessions(false));
         }
         if want(Harness::Codex) {
             if let Ok(list) = self.codex.list_sessions() {
@@ -191,6 +219,7 @@ impl AgentHistory {
                         .unwrap_or_default(),
                 );
             }
+            out.extend(self.claude_desktop.cowork_sessions(true));
         }
         if want(Harness::Codex) {
             out.extend(self.codex.list_archived().unwrap_or_default());
@@ -238,7 +267,11 @@ impl AgentHistory {
         locator: &SessionLocator,
     ) -> Result<(ConversationMeta, Transcript)> {
         match locator {
-            SessionLocator::ClaudeFile { file, .. } => ChatReader::parse_conversation_file(file),
+            SessionLocator::ClaudeFile { file, .. } => {
+                let (mut meta, transcript) = ChatReader::parse_conversation_file(file)?;
+                self.claude_desktop.annotate(&mut meta);
+                Ok((meta, transcript))
+            }
             SessionLocator::CodexFile { id, file } => self
                 .codex
                 .get_transcript_by_id(id)

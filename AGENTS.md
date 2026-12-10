@@ -235,6 +235,7 @@ src/
   main.rs                          # TUI app, keybindings, rendering (~4600 lines)
 crates/agent-history-lib/src/
   reader.rs    # Claude Code JSONL reader + shared ConversationMeta/Message
+  claude_desktop.rs # Claude desktop app: Cowork sessions and Code-tab titles (read-only)
   codex.rs     # OpenAI Codex CLI reader (~/.codex/sessions)
   factory.rs   # Factory Droid reader (sessions + missions)
   opencode.rs  # OpenCode SQLite reader

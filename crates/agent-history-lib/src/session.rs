@@ -9,6 +9,9 @@ pub enum SessionKind {
     File,
     FactoryMission,
     OpenCode,
+    /// A Claude Code session the Claude desktop app ran in its virtual
+    /// machine (Cowork); read-only, since the app owns its files.
+    Cowork,
 }
 
 impl SessionKind {
@@ -17,7 +20,12 @@ impl SessionKind {
     }
 
     pub fn supports_resume(self) -> bool {
-        !self.is_factory_mission()
+        !matches!(self, Self::FactoryMission | Self::Cowork)
+    }
+
+    /// Whether agent-history may change the Session's files.
+    pub fn is_writable(self) -> bool {
+        self != Self::Cowork
     }
 }
 

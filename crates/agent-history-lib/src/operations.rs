@@ -13,6 +13,7 @@ use crate::harness::Harness;
 use crate::index::update_custom_title;
 use crate::paths::archive_root_dir;
 use crate::reader::ConversationMeta;
+use crate::session::SessionKind;
 use crate::unified::AgentHistory;
 use crate::writer::{
     archive_session, duplicate_session, rename_session, repath_session, unarchive_session,
@@ -77,6 +78,7 @@ pub struct MutationOutcome {
 impl AgentHistory {
     pub fn is_archived(&self, meta: &ConversationMeta) -> bool {
         match meta.harness {
+            Harness::Claude if meta.kind == SessionKind::Cowork => meta.archived,
             Harness::Claude => meta
                 .file
                 .starts_with(archive_root_dir(self.claude_projects_dir())),
@@ -106,7 +108,8 @@ impl AgentHistory {
     }
 
     pub fn supports(&self, meta: &ConversationMeta, operation: SessionOperation) -> bool {
-        let writable = matches!(meta.harness, Harness::Claude | Harness::Codex);
+        let writable =
+            matches!(meta.harness, Harness::Claude | Harness::Codex) && meta.kind.is_writable();
         let archivable = writable || meta.harness == Harness::Antigravity;
         let archived = self.is_archived(meta);
         match operation {
