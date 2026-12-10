@@ -35,7 +35,7 @@ searching, and mutating supported sessions.
 - Tool-call display with collapsed/expanded modes
 - Session info, settings, and picker modals
 - HTML export with readable styling and collapsed tool results
-- Session mutations: rename, duplicate and repath for Claude Code and Codex; archive and restore for Claude Code, Codex and Antigravity
+- Session mutations: duplicate and repath for Claude Code and Codex; rename, archive and restore for Claude Code, Codex and Antigravity
 - Transfer sessions into another file-backed harness format
 - Resume sessions in the original working directory
 - `ah` CLI with Markdown, JSON, and TOON output
@@ -116,7 +116,7 @@ List view:
 | `g` / `G` | Jump to first / last row |
 | `Enter` | Open selected session or expand group |
 | `/` | Search all sessions |
-| `n` | Rename selected Claude Code session |
+| `n` | Rename selected session (Claude Code, Codex, Antigravity) |
 | `p` | Change selected Claude Code session path |
 | `a` | Archive or restore selected session (Claude Code, Codex, Antigravity) |
 | `A` | Toggle archive view |

@@ -1,6 +1,7 @@
-//! Archives and restores Antigravity conversations the way Antigravity does:
-//! by setting `archived` in each conversation's annotations file, for the
-//! conversation and all its sub-agent conversations together.
+//! Renames, archives and restores Antigravity conversations the way
+//! Antigravity does: through each conversation's annotations file. A title
+//! belongs to one conversation; archiving moves the conversation and all its
+//! sub-agent conversations together.
 
 use chrono::Utc;
 use std::fs;
@@ -57,20 +58,50 @@ impl AntigravityWriter {
         self.set_archived(id, false)
     }
 
+    pub fn rename(&self, id: &str, title: &str) -> Result<MutationOutcome> {
+        let conversation = self
+            .reader
+            .family(id)?
+            .into_iter()
+            .next()
+            .expect("the family starts with the conversation");
+        let title = title.trim();
+        self.apply(
+            vec![conversation],
+            |annotations| annotations.with_title(title),
+            |annotations| annotations.title().unwrap_or_default() == title,
+        )
+    }
+
     fn set_archived(&self, id: &str, archived: bool) -> Result<MutationOutcome> {
-        let family = self.reader.family(id)?;
-        if family
+        let now_ms = Utc::now().timestamp_millis();
+        self.apply(
+            self.reader.family(id)?,
+            |annotations| annotations.with_archived(archived, now_ms),
+            |annotations| annotations.is_archived() == archived,
+        )
+    }
+
+    /// Rewrites the annotations of every conversation in `members` with
+    /// `edit`, all or none, and checks with `landed` that Antigravity did
+    /// not write its own copy over the change.
+    fn apply(
+        &self,
+        members: Vec<(String, PathBuf)>,
+        edit: impl Fn(&Annotations) -> String,
+        landed: impl Fn(&Annotations) -> bool,
+    ) -> Result<MutationOutcome> {
+        if members
             .iter()
             .any(|(member, file)| self.reader.is_running(member, file))
         {
             return Err(HistoryError::SessionRunning(APP));
         }
-        let now_ms = Utc::now().timestamp_millis();
-        let changes = family
+        let changes = members
             .iter()
-            .map(|(member, file)| self.plan(member, file, archived, now_ms))
+            .map(|(member, file)| plan(member, file, &edit))
             .collect::<Result<Vec<_>>>()?;
-        for ((member, _), change) in family.iter().zip(&changes) {
+        for ((member, _), change) in members.iter().zip(&changes) {
             if let Some(original) = &change.original {
                 self.backup(member, original)?;
             }
@@ -88,7 +119,7 @@ impl AntigravityWriter {
             fs::read_to_string(&change.path)
                 .ok()
                 .and_then(|text| Annotations::parse(&text).ok())
-                .is_none_or(|now| now.is_archived() != archived)
+                .is_none_or(|now| !landed(&now))
         });
         if overwritten {
             let ours: Vec<&Change> = changes
@@ -100,30 +131,11 @@ impl AntigravityWriter {
             restore(&ours);
             return Err(HistoryError::OverwrittenBy(APP));
         }
-        let (id, file) = family
+        let (id, file) = members
             .into_iter()
             .next()
-            .expect("the family starts with the conversation");
+            .expect("there is at least the conversation itself");
         Ok(MutationOutcome { id, file })
-    }
-
-    fn plan(&self, id: &str, file: &Path, archived: bool, now_ms: i64) -> Result<Change> {
-        let path = annotation_file(file, id)
-            .ok_or_else(|| HistoryError::InvalidPath(file.to_path_buf()))?;
-        let original = match fs::read_to_string(&path) {
-            Ok(text) => Some(text),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error.into()),
-        };
-        let annotations = match &original {
-            Some(text) => Annotations::parse(text)?,
-            None => Annotations::default(),
-        };
-        Ok(Change {
-            updated: annotations.with_archived(archived, now_ms),
-            path,
-            original,
-        })
     }
 
     fn backup(&self, id: &str, original: &str) -> Result<()> {
@@ -133,6 +145,25 @@ impl AntigravityWriter {
         fs::write(dir.join(name), original)?;
         Ok(())
     }
+}
+
+fn plan(id: &str, file: &Path, edit: impl Fn(&Annotations) -> String) -> Result<Change> {
+    let path =
+        annotation_file(file, id).ok_or_else(|| HistoryError::InvalidPath(file.to_path_buf()))?;
+    let original = match fs::read_to_string(&path) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    let annotations = match &original {
+        Some(text) => Annotations::parse(text)?,
+        None => Annotations::default(),
+    };
+    Ok(Change {
+        updated: edit(&annotations),
+        path,
+        original,
+    })
 }
 
 fn write_atomically(path: &Path, text: &str) -> Result<()> {
@@ -248,6 +279,68 @@ mod tests {
             archived[0].custom_title.as_deref(),
             Some("Retry fix, renamed")
         );
+    }
+
+    #[test]
+    fn renaming_titles_only_the_conversation_and_keeps_its_other_fields() {
+        let home = family_home();
+        let parent = annotations_of(&home.gemini, PARENT_ID);
+        fs::create_dir_all(parent.parent().unwrap()).unwrap();
+        let original = "title:\"Old\" last_user_view_time:{seconds:1 nanos:2} archived:false";
+        fs::write(&parent, original).unwrap();
+
+        let outcome = writer(&home).rename(PARENT_ID, "  Ny titel  ").unwrap();
+        assert_eq!(outcome.id, PARENT_ID);
+        assert_eq!(
+            fs::read_to_string(&parent).unwrap(),
+            r#"last_user_view_time:{seconds:1 nanos:2} archived:false title:"Ny titel""#
+        );
+        assert!(
+            !annotations_of(&home.gemini, CHILD_ID).exists(),
+            "sub-agent conversations keep their own titles"
+        );
+        let listed = AntigravityReader::with_home(home.gemini.clone())
+            .list_sessions()
+            .unwrap();
+        assert_eq!(listed[0].custom_title.as_deref(), Some("Ny titel"));
+        let backups = fs::read_dir(home.backups.join("antigravity").join(PARENT_ID)).unwrap();
+        assert_eq!(
+            fs::read_to_string(backups.flatten().next().unwrap().path()).unwrap(),
+            original
+        );
+
+        writer(&home).rename(PARENT_ID, "").unwrap();
+        assert_eq!(
+            fs::read_to_string(&parent).unwrap(),
+            "last_user_view_time:{seconds:1 nanos:2} archived:false"
+        );
+    }
+
+    #[test]
+    fn renaming_a_conversation_without_annotations_creates_them() {
+        let home = family_home();
+        writer(&home).rename(CHILD_ID, "Sub-agent").unwrap();
+        assert_eq!(
+            fs::read_to_string(annotations_of(&home.gemini, CHILD_ID)).unwrap(),
+            r#"title:"Sub-agent""#
+        );
+    }
+
+    #[test]
+    fn refuses_to_rename_a_running_conversation() {
+        let home = family_home();
+        File::options()
+            .write(true)
+            .open(conversation_file(&home.gemini, PARENT_ID))
+            .unwrap()
+            .set_modified(SystemTime::now())
+            .unwrap();
+
+        assert!(matches!(
+            writer(&home).rename(PARENT_ID, "New"),
+            Err(HistoryError::SessionRunning(APP))
+        ));
+        assert!(!annotations_of(&home.gemini, PARENT_ID).exists());
     }
 
     #[test]

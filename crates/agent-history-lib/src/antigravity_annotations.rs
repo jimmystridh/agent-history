@@ -2,8 +2,8 @@
 //! a `ConversationAnnotations` message in protobuf text format holding what
 //! the user set on a conversation (title, archived, starred, …).
 //!
-//! Only `archived` and `archival_status_timestamp` are ever rewritten. Every
-//! other field is kept byte for byte, and text this parser does not fully
+//! Only `title`, `archived` and `archival_status_timestamp` are ever
+//! rewritten. Every other field is kept byte for byte, and text this parser does not fully
 //! understand is refused rather than guessed at.
 
 use std::ops::Range;
@@ -71,31 +71,72 @@ impl Annotations {
     /// The text with `archived` set to `archived` and stamped with `at_ms`,
     /// every other field left as it was.
     pub fn with_archived(&self, archived: bool, at_ms: i64) -> String {
+        self.replacing(
+            &[ARCHIVED, ARCHIVED_AT],
+            Some(format!(
+                "{ARCHIVED}:{archived} {ARCHIVED_AT}:{{seconds:{} nanos:{}}}",
+                at_ms.div_euclid(1000),
+                at_ms.rem_euclid(1000) * 1_000_000
+            )),
+        )
+    }
+
+    /// The text with `title` set to `title`, or removed when it is blank,
+    /// every other field left as it was.
+    pub fn with_title(&self, title: &str) -> String {
+        let title = title.trim();
+        self.replacing(
+            &[TITLE],
+            (!title.is_empty()).then(|| format!("{TITLE}:{}", quoted(title))),
+        )
+    }
+
+    fn replacing(&self, names: &[&str], appended: Option<String>) -> String {
         let mut kept = String::with_capacity(self.text.len() + 64);
         let mut from = 0;
         for field in self
             .fields
             .iter()
-            .filter(|field| field.name == ARCHIVED || field.name == ARCHIVED_AT)
+            .filter(|field| names.contains(&field.name.as_str()))
         {
             kept.push_str(&self.text[from..field.span.start]);
             from = field.span.end;
         }
         kept.push_str(&self.text[from..]);
         let mut out = kept.trim_end().to_string();
-        if !out.is_empty() {
-            out.push(' ');
+        if let Some(appended) = appended {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(&appended);
         }
-        out.push_str(&format!(
-            "{ARCHIVED}:{archived} {ARCHIVED_AT}:{{seconds:{} nanos:{}}}",
-            at_ms.div_euclid(1000),
-            at_ms.rem_euclid(1000) * 1_000_000
-        ));
-        if self.text.ends_with('\n') {
+        if self.text.ends_with('\n') && !out.is_empty() {
             out.push('\n');
         }
         out
     }
+}
+
+fn quoted(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for character in text.chars() {
+        match character {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            _ if character.is_control() => {
+                for byte in character.to_string().bytes() {
+                    out.push_str(&format!("\\{byte:03o}"));
+                }
+            }
+            _ => out.push(character),
+        }
+    }
+    out.push('"');
+    out
 }
 
 struct Parser<'a> {
@@ -375,6 +416,33 @@ mod tests {
     }
 
     #[test]
+    fn renaming_replaces_the_title_and_keeps_every_other_field() {
+        let original = "title:\"Old\"  last_user_view_time:{seconds:1 nanos:2}\n";
+        let renamed = Annotations::parse(original)
+            .unwrap()
+            .with_title("  Fråga om \"tak\"\\ny\nrad\u{1}  ");
+        assert_eq!(
+            renamed,
+            "last_user_view_time:{seconds:1 nanos:2} title:\"Fråga om \\\"tak\\\"\\\\ny\\nrad\\001\"\n"
+        );
+        let reread = Annotations::parse(&renamed).unwrap();
+        assert_eq!(reread.title(), Some("Fråga om \"tak\"\\ny\nrad\u{1}"));
+
+        let fresh = Annotations::default().with_title("New");
+        assert_eq!(fresh, r#"title:"New""#);
+    }
+
+    #[test]
+    fn a_blank_title_removes_it() {
+        let annotations = Annotations::parse(r#"title:"Old" archived:true"#).unwrap();
+        assert_eq!(annotations.with_title("   "), "archived:true");
+        assert_eq!(
+            Annotations::parse(r#"title:"Old""#).unwrap().with_title(""),
+            ""
+        );
+    }
+
+    #[test]
     fn archiving_keeps_every_other_field_byte_for_byte() {
         let original =
             r#"title:"Swedish Politics"  last_user_view_time:{seconds:1 nanos:2} starred:true"#;
@@ -439,6 +507,9 @@ mod tests {
                     Annotations::parse(&annotations.with_archived(true, AT_MS)).unwrap();
                 assert!(rewritten.is_archived(), "{}", path.display());
                 assert_eq!(rewritten.title(), annotations.title(), "{}", path.display());
+                let renamed = Annotations::parse(&annotations.with_title("Fråga \"x\"")).unwrap();
+                assert_eq!(renamed.title(), Some("Fråga \"x\""), "{}", path.display());
+                assert_eq!(renamed.is_archived(), annotations.is_archived());
                 count += 1;
             }
         }

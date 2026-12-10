@@ -111,9 +111,8 @@ impl AgentHistory {
         let archived = self.is_archived(meta);
         match operation {
             SessionOperation::Resume => meta.kind.supports_resume() && !archived,
-            SessionOperation::Rename | SessionOperation::Duplicate | SessionOperation::Repath => {
-                writable && !archived
-            }
+            SessionOperation::Rename => archivable && !archived,
+            SessionOperation::Duplicate | SessionOperation::Repath => writable && !archived,
             SessionOperation::Archive => archivable && !archived,
             SessionOperation::Unarchive => archivable && archived,
             SessionOperation::Transfer => !meta.kind.is_factory_mission(),
@@ -125,6 +124,7 @@ impl AgentHistory {
         self.require(meta, SessionOperation::Rename)?;
         match meta.harness {
             Harness::Codex => self.codex_writer().rename(&meta.id, name).map(Into::into),
+            Harness::Antigravity => self.antigravity_writer().rename(&meta.id, name),
             _ => {
                 let action = rename_session(&meta.file, name)?;
                 // The sessions index is a cache Claude rebuilds; a stale title
@@ -292,6 +292,14 @@ mod tests {
         assert!(history.supports(&codex_archived, SessionOperation::Unarchive));
         assert!(!history.supports(&codex_archived, SessionOperation::Resume));
         assert!(!history.supports(&droid, SessionOperation::Rename));
+        let antigravity = meta(
+            Harness::Antigravity,
+            temp.path().join("conversations/a.db"),
+            SessionKind::File,
+        );
+        assert!(history.supports(&antigravity, SessionOperation::Rename));
+        assert!(!history.supports(&antigravity, SessionOperation::Duplicate));
+        assert!(!history.supports(&antigravity, SessionOperation::Repath));
         assert!(history.supports(&droid, SessionOperation::Resume));
         assert!(!history.supports(&mission, SessionOperation::Resume));
         assert!(!history.supports(&mission, SessionOperation::Transfer));

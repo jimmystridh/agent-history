@@ -5,7 +5,7 @@ Decisions from the design interview that are not recorded as ADRs. Terms are def
 ## Scope
 
 - A native desktop browser for Sessions from every Harness, built on Rune + `rune-kit` (ADR 0002), styled with `rune-theme-opencode` (OpenCode desktop look), light and dark following the system.
-- Full action parity with the TUI. Claude Code and Codex support every mutation (rename, archive/unarchive, duplicate, repath); Antigravity supports archive/unarchive; Droid and OpenCode support what they support today. Actions a Session does not support are **hidden**, driven by a capability query in the library shared by TUI, `ah` and GUI.
+- Full action parity with the TUI. Claude Code and Codex support every mutation (rename, archive/unarchive, duplicate, repath); Antigravity supports rename and archive/unarchive; Droid and OpenCode support what they support today. Actions a Session does not support are **hidden**, driven by a capability query in the library shared by TUI, `ah` and GUI.
 - macOS first. The TUI and `ah` stay cross-platform, first-class, and are migrated onto the shared library services rather than replaced.
 
 ## Packaging

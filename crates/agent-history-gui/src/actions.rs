@@ -676,6 +676,29 @@ mod tests {
     }
 
     #[test]
+    fn antigravity_conversations_rename() {
+        let mut rt = demo();
+        let key = rt
+            .state
+            .catalog
+            .entries()
+            .find(|entry| entry.meta.harness == Harness::Antigravity)
+            .map(|entry| entry.key())
+            .expect("an Antigravity conversation");
+        assert!(rt.state.supports(&key, SessionOperation::Rename));
+        assert!(!rt.state.supports(&key, SessionOperation::Duplicate));
+
+        act(&mut rt, &key, "rename");
+        answer_dialog(&mut rt, "Retry policy review");
+        let done = outcome(&mut rt);
+        assert!(done.title.starts_with("Renamed"), "{}", done.title);
+        assert_eq!(
+            live(&rt, Harness::Antigravity)[0].title(),
+            Some("Retry policy review")
+        );
+    }
+
+    #[test]
     fn antigravity_conversations_archive_with_their_sub_agents_and_undo() {
         use agent_history_lib::fixtures::antigravity::CHILD_ID;
         let mut rt = demo();
