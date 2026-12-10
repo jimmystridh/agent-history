@@ -7,7 +7,7 @@ Vectors live in their own `semantic.sqlite` beside the keyword index, as int8 wi
 ## Considered Options
 
 - **A cloud embedding API** — rejected: it sends Session content off the machine, which the project promises not to do.
-- **fastembed** — rejected after measuring: memory grew to 7–11 GB on long Passages and it used under two cores; a direct ONNX Runtime session with the arena allocator off stays under 1 GB at ~33 Passages/s on an M4 Pro.
+- **fastembed** — rejected after measuring: memory grew to 7–11 GB on long Passages and it used under two cores; a direct ONNX Runtime session with the arena allocator off stays under 1 GB at ~33 Passages/s on an M4 Pro (the desktop app as a whole sits at 2.5–3 GB while it builds the index, parsing several large Transcripts at once).
 - **sqlite-vec / an ANN index** — rejected for now: ~85,000 Passages fit in ~35 MB and a brute-force scan takes milliseconds; a native SQLite extension would add a build and distribution problem on every platform.
 - **English-only e5** — rejected: the user searches in Swedish as well.
 - **fp32 model** — rejected: one third slower to build the index, with no difference in which Sessions came first on real queries.
