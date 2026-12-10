@@ -183,7 +183,14 @@ pub(crate) fn render_list(f: &mut ratatui::Frame, area: Rect, app: &App) {
                         Style::default().fg(theme::WARNING),
                     )),
                     separator_cell(),
-                    Cell::from(pad(&row.first_msg, msg_w)),
+                    Cell::from(if app.is_starred(row) {
+                        Line::from(vec![
+                            Span::styled("★ ", Style::default().fg(theme::WARNING)),
+                            Span::raw(pad(&row.first_msg, msg_w.saturating_sub(2))),
+                        ])
+                    } else {
+                        Line::from(pad(&row.first_msg, msg_w))
+                    }),
                 ];
                 Row::new(cells).style(style)
             }

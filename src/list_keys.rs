@@ -66,6 +66,9 @@ pub(crate) fn handle_list_key(
         KeyCode::Char('s') if !app.is_input_active() => {
             app.open_sort_picker();
         }
+        KeyCode::Char('*') if !app.is_input_active() => {
+            app.toggle_star_selected();
+        }
         KeyCode::Char('H') if !app.is_input_active() => {
             app.open_harness_picker();
         }

@@ -138,6 +138,7 @@ pub(crate) fn render_help_modal(f: &mut ratatui::Frame, area: Rect, app: &App) {
     lines.push(shortcut_line("w", "Toggle filesystem watcher"));
     lines.push(shortcut_line("r", "Resume session in shell"));
     lines.push(shortcut_line("t", "Transfer session to another harness"));
+    lines.push(shortcut_line("*", "Star/unstar selected session"));
     lines.push(shortcut_line("a", "Archive/restore selected session"));
     lines.push(shortcut_line("A", "Toggle archive view"));
     lines.push(shortcut_line("d", "Duplicate selected session"));

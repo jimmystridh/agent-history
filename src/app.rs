@@ -39,6 +39,8 @@ pub(crate) struct App {
     pub(crate) modals: ModalState,
     pub(crate) resume_session_request: Option<(Harness, String, String)>,
     pub(crate) status_message: Option<String>,
+    /// Starred Sessions, shared with the other frontends.
+    pub(crate) stars: HashSet<(Harness, String)>,
     first_msg_tx: Option<Sender<FirstMsgRequest>>,
     first_msg_rx: Option<Receiver<FirstMsgResult>>,
     first_msg_pending: HashSet<String>,
@@ -90,12 +92,39 @@ impl App {
             modals: ModalState::new(claude_command_pref.clone(), quit_after_launch_pref),
             resume_session_request: None,
             status_message: None,
+            stars: HashSet::new(),
             first_msg_tx: Some(first_msg_tx.clone()),
             first_msg_rx: first_msg_rx_opt.take(),
             first_msg_pending: HashSet::new(),
         };
         app.set_filter(filter_pref);
+        app.reload_stars();
         Ok(app)
+    }
+
+    pub(crate) fn reload_stars(&mut self) {
+        self.stars = self.history().stars().read();
+    }
+
+    pub(crate) fn is_starred(&self, row: &RowItem) -> bool {
+        self.stars.contains(&(row.harness, row.id.clone()))
+    }
+
+    /// Stars or unstars the selected Session.
+    pub(crate) fn toggle_star_selected(&mut self) {
+        let Some(row) = self.selected_conversation() else {
+            return;
+        };
+        let (harness, id) = (row.harness, row.id.clone());
+        let starred = !self.is_starred(row);
+        let stars = self.history().stars();
+        match stars.set(harness, &id, starred) {
+            Ok(()) => {
+                self.stars = stars.read();
+                self.set_status_message(if starred { "Starred" } else { "Star removed" });
+            }
+            Err(error) => self.set_status_message(format!("Couldn't change the star: {error}")),
+        }
     }
 
     pub(crate) fn session_source(&self) -> SessionSource {
@@ -774,6 +803,7 @@ impl App {
     }
 
     pub(crate) fn reload_unified(&mut self) {
+        self.reload_stars();
         let rows = self
             .session_source()
             .list_rows(self.list.sort_key, self.list.sort_desc);
@@ -861,6 +891,41 @@ pub(crate) fn spawn_fs_watcher(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn star_key_toggles_the_shared_star() {
+        let home = tempfile::tempdir().unwrap();
+        let roots = agent_history_lib::fixtures::build_fixture_home(
+            home.path(),
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .unwrap();
+        let mut app = App::new_with_roots(roots.clone()).unwrap();
+        // Whatever the person's own TUI settings say, see every session ungrouped.
+        app.harness_filter = None;
+        app.list.grouped_mode = false;
+        app.set_filter(None);
+        app.reload_unified();
+        app.list.selected = app
+            .list
+            .display_rows
+            .iter()
+            .position(|row| matches!(row, DisplayRow::Conversation { .. }))
+            .expect("a session row");
+        let row = app.selected_conversation().expect("a session").clone();
+
+        app.toggle_star_selected();
+        assert!(app.is_starred(&row));
+        let shared = agent_history_lib::AgentHistory::with_roots(roots).stars();
+        assert!(
+            shared.is_starred(row.harness, &row.id),
+            "the desktop app sees it"
+        );
+
+        app.toggle_star_selected();
+        assert!(!app.is_starred(&row));
+        assert!(!shared.is_starred(row.harness, &row.id));
+    }
 
     #[test]
     fn transfer_targets_exclude_source_harness() {
