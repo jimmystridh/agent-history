@@ -104,7 +104,7 @@ fn toolbar(s: &App, k: &'static Kit) -> Toolbar {
         .build(k)
         .key("session-actions");
     let badge = row().gap(6.0).center_y().child(
-        Badge::new(entry.meta.harness.label())
+        Badge::new(entry.source_label())
             .leading(harness_mark(entry.meta.harness, 12.0, k))
             .build(k),
     );

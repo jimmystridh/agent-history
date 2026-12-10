@@ -53,6 +53,15 @@ impl Entry {
         SessionKey::of(&self.meta)
     }
 
+    /// What ran the Session: its Harness, or the Claude desktop app's Cowork.
+    pub fn source_label(&self) -> &'static str {
+        if self.meta.kind == agent_history_lib::SessionKind::Cowork {
+            "Cowork"
+        } else {
+            self.meta.harness.label()
+        }
+    }
+
     /// The time the sidebar orders and dates this row by.
     pub fn time_ms(&self, order: RecentOrder) -> i64 {
         match order {

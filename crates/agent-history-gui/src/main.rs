@@ -7,6 +7,7 @@ mod actions;
 mod blocks;
 mod catalog;
 mod labeling;
+mod links;
 mod scenes;
 mod state;
 mod terminal;

@@ -498,12 +498,22 @@ fn watch(
     use notify::{RecursiveMode, Watcher};
     // agent-history's own data directory changes constantly while the search
     // index builds; of its files only the Stars and Labels describe sessions.
+    // The Claude desktop app's sessions also keep VM caches and outputs; only
+    // its session records and transcripts describe sessions.
     let data_dir = roots.data_dir.clone();
+    let desktop_dir = roots.claude_desktop.clone();
     let describes_sessions = move |path: &std::path::Path| {
-        !path.starts_with(&data_dir)
-            || path.file_name().is_some_and(|name| {
+        if path.starts_with(&data_dir) {
+            return path.file_name().is_some_and(|name| {
                 name == agent_history_lib::STARS_FILE || name == agent_history_lib::LABELS_FILE
-            })
+            });
+        }
+        if path.starts_with(&desktop_dir) {
+            return path
+                .extension()
+                .is_some_and(|ext| ext == "json" || ext == "jsonl");
+        }
+        true
     };
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         if event.is_ok_and(|event| {
@@ -513,10 +523,13 @@ fn watch(
         }
     })
     .ok()?;
+    let desktop = agent_history_lib::ClaudeDesktop::at(roots.claude_desktop.clone());
     let directories = [
         roots.claude_projects.clone(),
         roots.codex_home.clone(),
         roots.factory_home.clone(),
+        desktop.code_dir(),
+        desktop.cowork_dir(),
         roots
             .opencode_db
             .parent()

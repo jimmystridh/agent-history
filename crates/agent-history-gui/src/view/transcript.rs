@@ -179,6 +179,9 @@ impl Ctx<'_> {
             BlockKind::Prose(index) => match self.part(block, *index) {
                 Some(Part::Text { text, .. }) => Markdown::new(text.clone())
                     .selectable(true)
+                    .on_link_tx(|s: &mut App, link: &str, tx: &mut rune::Tx| {
+                        s.follow_link(link, tx)
+                    })
                     .build(k)
                     .key(format!("md/{}", block.key))
                     .w_full()

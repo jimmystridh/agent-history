@@ -161,7 +161,7 @@ fn item_row(s: &App, i: usize, k: &'static Kit) -> El {
                     .meta
                     .git_branch
                     .clone()
-                    .unwrap_or_else(|| entry.meta.harness.label().to_string()),
+                    .unwrap_or_else(|| entry.source_label().to_string()),
                 SidebarMode::ByDate => entry.project.name(),
             };
             let select_key = key.clone();
