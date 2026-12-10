@@ -157,46 +157,75 @@ Conversation view:
 The `ah` command is useful for scripts, shell pipelines, and quick inspection.
 
 ```bash
-# List all sessions
+# List sessions, most recently active first (--sort created for start time)
 ah list
+
+# Group them by project, or keep one project (a name, or a path inside it)
+ah list --by-project
+ah list --project agent-history
+ah list --project .
 
 # Include archived sessions (Claude Code, Codex, Antigravity)
 ah list --archived
 
 # List one harness
-ah --harness codex list
+ah list --harness codex
 
 # Star a session (any harness), list starred ones, remove a star
 ah star <session-id>
 ah list --starred
 ah unstar <session-id>
 
-# Label a session (any harness; new labels are created), list by label, list labels
+# Label a session (any harness; new labels are created), list by label
 ah label <session-id> bug follow-up
-ah list --label bug --label follow-up
+ah list --label bug --label follow-up        # both labels
+ah list --label bug --label follow-up --any  # either label
 ah unlabel <session-id> follow-up
+
+# List labels; rename (onto an existing label to merge), recolour, delete
 ah labels
+ah labels rename bug regression
+ah labels color regression teal
+ah labels delete follow-up
 
 # Show one session
 ah show <session-id>
 
-# Search summaries and transcript content
+# Search with the index the desktop app and TUI share: sessions containing
+# every word, in messages, thinking and tool calls. The first search on a
+# large history builds the index, with progress on stderr.
 ah search "database migration"
+ah search "migration" --project agent-history --label bug --limit 10
+
+# Also look in tool output (command results, file contents); slower
+ah search "connection refused" --tool-output
+
+# Resume a session in its own agent: in this terminal, in a new Ghostty,
+# iTerm or Terminal window (the one chosen in the desktop app by default),
+# or print the command
+ah resume <session-id>
+ah resume <session-id> --terminal
+ah resume <session-id> --terminal iterm
+ah resume <session-id> --print
+
+# Export a session as a standalone HTML page (and open it)
+ah export <session-id> --open
+ah export <session-id> --out ~/Desktop
 
 # Copy a Claude Code session into Codex history format
-ah --harness claude transfer <session-id> --to codex
+ah transfer <session-id> --to codex
 
 # Copy a session into the Claude desktop app's Code tab, which opens it there
 # (or --to claude for Claude Code's terminal history; the two keep separate lists)
 ah transfer <session-id> --to claude-desktop
 
 # Emit JSON or TOON instead of Markdown
-ah --format json search "panic"
-ah --format toon list
+ah search "panic" --format json
+ah list --format toon
 ```
 
-Mutation commands (Claude Code and Codex; `archive` and `unarchive` also
-work for Antigravity, setting its own archived flag):
+Mutation commands (Claude Code and Codex; `rename`, `archive` and
+`unarchive` also work for Antigravity, using its own title and archived flag):
 
 ```bash
 ah rename <session-id> "New title"

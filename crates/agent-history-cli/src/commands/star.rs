@@ -27,7 +27,7 @@ mod tests {
     use agent_history_lib::fixtures::build_fixture_home;
 
     use super::*;
-    use crate::commands::list::{self, ListArgs};
+    use crate::commands::list::{self, ListArgs, Selection, SortOrder};
 
     #[test]
     fn starred_sessions_list_on_their_own() {
@@ -37,9 +37,12 @@ mod tests {
         let id = history.list_sessions(None)[0].id.clone();
         let starred = |history: &AgentHistory| -> Vec<String> {
             let args = ListArgs {
-                archived: false,
-                starred: true,
-                label: Vec::new(),
+                selection: Selection {
+                    starred: true,
+                    ..Selection::default()
+                },
+                sort: SortOrder::Updated,
+                by_project: false,
             };
             list::execute(history, None, &args)
                 .unwrap()

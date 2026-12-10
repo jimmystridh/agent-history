@@ -8,6 +8,8 @@ use crate::output::Formattable;
 pub struct ConversationItem {
     pub id: String,
     pub harness: Harness,
+    /// The name the desktop app shows for it.
+    pub title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -20,6 +22,12 @@ pub struct ConversationItem {
     pub git_branch: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub created_at: Option<i64>,
+    /// Last activity, in milliseconds since the epoch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<i64>,
+    pub project: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_path: Option<String>,
     pub archived: bool,
     pub is_mission: bool,
     pub starred: bool,
@@ -30,6 +38,10 @@ pub struct ConversationItem {
 #[derive(Debug, Clone, Serialize)]
 pub struct ConversationListOutput {
     pub total: usize,
+    /// Markdown output gets a heading per Project; JSON and TOON carry the
+    /// Project on each conversation.
+    #[serde(skip)]
+    pub by_project: bool,
     pub conversations: Vec<ConversationItem>,
 }
 
@@ -38,19 +50,24 @@ impl Formattable for ConversationListOutput {
         let mut out = String::new();
         out.push_str(&format!("# Conversations ({})\n\n", self.total));
 
+        let mut project = None;
         for conv in &self.conversations {
+            if self.by_project && project != Some(&conv.project) {
+                project = Some(&conv.project);
+                let path = conv
+                    .project_path
+                    .as_deref()
+                    .map(|path| format!(" ({})", short_path(path)))
+                    .unwrap_or_default();
+                out.push_str(&format!("## {}{path}\n\n", conv.project));
+            }
             let path_display = conv
                 .path
                 .as_ref()
                 .map(|p| short_path(p))
                 .unwrap_or_else(|| "(no path)".into());
 
-            let title_display = conv
-                .custom_title
-                .as_ref()
-                .or(conv.summary.as_ref())
-                .map(|s| truncate_str(s, 60))
-                .unwrap_or_else(|| "(no title)".into());
+            let title_display = truncate_str(&conv.title, 60);
 
             let archived_marker = if conv.archived { " [archived]" } else { "" };
             let mission_marker = if conv.is_mission { " 🚀" } else { "" };
@@ -164,71 +181,130 @@ fn part_markdown(part: &Part) -> String {
 pub struct SearchResultItem {
     pub id: String,
     pub harness: Harness,
+    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
-    pub summary: Option<String>,
+    pub project: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub custom_title: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub first_prompt: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub git_branch: Option<String>,
-    pub match_context: Option<String>,
+    pub updated_at: Option<i64>,
     pub archived: bool,
+    /// Where the match is: the search index, or Tool call output.
+    pub source: MatchSource,
+    /// One line around the first match.
+    pub snippet: String,
+    /// Byte ranges of the matched text within `snippet`.
+    pub matches: Vec<[usize; 2]>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MatchSource {
+    Index,
+    ToolOutput,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SearchOutput {
     pub query: String,
+    /// Matches found, before `--limit`.
     pub total: usize,
     pub results: Vec<SearchResultItem>,
 }
 
 impl Formattable for SearchOutput {
     fn format_markdown(&self) -> Result<String> {
-        let mut out = String::new();
-        out.push_str(&format!(
-            "# Search Results for \"{}\"\n\nFound {} matches\n\n",
-            self.query, self.total
-        ));
-
+        let mut out = format!(
+            "# Search results for \"{}\"\n\n{}\n\n",
+            self.query,
+            match (self.total, self.results.len()) {
+                (1, _) => "1 match".to_string(),
+                (total, shown) if shown < total => format!("{total} matches, showing {shown}"),
+                (total, _) => format!("{total} matches"),
+            }
+        );
         for result in &self.results {
-            let path_display = result
-                .path
-                .as_ref()
-                .map(|p| short_path(p))
-                .unwrap_or_else(|| "(no path)".into());
-
-            let archived_marker = if result.archived { " [archived]" } else { "" };
-            let branch_marker = result
-                .git_branch
-                .as_ref()
-                .map(|b| format!(" ({})", b))
-                .unwrap_or_default();
-
+            let archived = if result.archived { " [archived]" } else { "" };
             out.push_str(&format!(
-                "## [{}] {}{}{}\n\n",
+                "## [{}] {}{archived}\n\n",
                 result.harness.badge(),
-                result.id,
-                archived_marker,
-                branch_marker
+                result.title
             ));
-            out.push_str(&format!("**Harness:** {}\n", result.harness.label()));
-            out.push_str(&format!("**Path:** {}\n", path_display));
-
-            if let Some(title) = &result.custom_title {
-                out.push_str(&format!("**Title:** {}\n", title));
-            } else if let Some(summary) = &result.summary {
-                out.push_str(&format!("**Summary:** {}\n", summary));
-            }
-
-            if let Some(context) = &result.match_context {
-                out.push_str(&format!("\n> {}\n", context));
-            }
-
-            out.push('\n');
+            out.push_str(&format!("**Session:** {}\n", result.id));
+            out.push_str(&format!(
+                "**Project:** {}\n",
+                result
+                    .path
+                    .as_deref()
+                    .map(|path| format!("{} ({})", result.project, short_path(path)))
+                    .unwrap_or_else(|| result.project.clone())
+            ));
+            out.push_str(&format!(
+                "\n> {}\n\n",
+                emphasise(&result.snippet, &result.matches)
+            ));
         }
-
         Ok(out)
+    }
+}
+
+/// `snippet` with each matched range in bold.
+fn emphasise(snippet: &str, matches: &[[usize; 2]]) -> String {
+    let mut out = String::new();
+    let mut at = 0;
+    for &[start, end] in matches {
+        let in_bounds = at <= start
+            && start < end
+            && end <= snippet.len()
+            && snippet.is_char_boundary(start)
+            && snippet.is_char_boundary(end);
+        if !in_bounds {
+            continue;
+        }
+        out.push_str(&snippet[at..start]);
+        out.push_str(&format!("**{}**", &snippet[start..end]));
+        at = end;
+    }
+    out.push_str(&snippet[at..]);
+    out
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ResumeOutput {
+    pub id: String,
+    pub harness: Harness,
+    /// A line to paste into a shell.
+    pub command: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub working_directory: Option<String>,
+    /// The terminal app it was opened in, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opened_in: Option<String>,
+}
+
+impl Formattable for ResumeOutput {
+    fn format_markdown(&self) -> Result<String> {
+        Ok(match &self.opened_in {
+            Some(terminal) => format!("Resuming {} in {terminal}\n", self.id),
+            None => format!("{}\n", self.command),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ExportOutput {
+    pub id: String,
+    pub harness: Harness,
+    pub title: String,
+    pub file: String,
+    pub opened: bool,
+}
+
+impl Formattable for ExportOutput {
+    fn format_markdown(&self) -> Result<String> {
+        Ok(format!(
+            "# Exported\n\n**Session:** {}\n**File:** {}\n",
+            self.id, self.file
+        ))
     }
 }
 
@@ -315,12 +391,20 @@ pub struct LabelItem {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct LabelsOutput {
+    /// What was just changed, if anything.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub change: Option<String>,
     pub labels: Vec<LabelItem>,
 }
 
 impl Formattable for LabelsOutput {
     fn format_markdown(&self) -> Result<String> {
-        let mut out = format!("# Labels ({})\n\n", self.labels.len());
+        let mut out = self
+            .change
+            .as_ref()
+            .map(|change| format!("{change}\n\n"))
+            .unwrap_or_default();
+        out.push_str(&format!("# Labels ({})\n\n", self.labels.len()));
         for label in &self.labels {
             out.push_str(&format!(
                 "- **{}** ({}): {} session{}\n",
