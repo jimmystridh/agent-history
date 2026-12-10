@@ -1,4 +1,6 @@
-use agent_history_lib::{transfer_session, AgentHistory, ConversationMeta, Harness};
+use agent_history_lib::{
+    copy_session, AgentHistory, ConversationMeta, Destination, Harness, TransferRoots,
+};
 use anyhow::{anyhow, Result};
 use clap::{Args, ValueEnum};
 
@@ -9,7 +11,8 @@ pub struct TransferArgs {
     /// Session ID to transfer
     pub id: String,
 
-    /// Target harness format to write
+    /// Where the copy goes: Claude Code's terminal history (claude), the
+    /// Claude desktop app's Code tab (claude-desktop), Codex or Droid
     #[arg(long, value_enum)]
     pub to: TransferTarget,
 
@@ -21,16 +24,18 @@ pub struct TransferArgs {
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub enum TransferTarget {
     Claude,
+    ClaudeDesktop,
     Codex,
     Droid,
 }
 
-impl From<TransferTarget> for Harness {
+impl From<TransferTarget> for Destination {
     fn from(value: TransferTarget) -> Self {
         match value {
-            TransferTarget::Claude => Harness::Claude,
-            TransferTarget::Codex => Harness::Codex,
-            TransferTarget::Droid => Harness::Droid,
+            TransferTarget::Claude => Destination::ClaudeTerminal,
+            TransferTarget::ClaudeDesktop => Destination::ClaudeDesktop,
+            TransferTarget::Codex => Destination::Codex,
+            TransferTarget::Droid => Destination::Droid,
         }
     }
 }
@@ -42,7 +47,12 @@ pub fn execute(
 ) -> Result<TransferOutput> {
     let source = find_source_session(history, filter, args)?;
     let messages = history.get_transcript_for(&source.locator())?;
-    let result = transfer_session(&source, &messages, args.to.into())?;
+    let result = copy_session(
+        &source,
+        &messages,
+        args.to.into(),
+        &TransferRoots::discover(),
+    )?;
 
     Ok(TransferOutput {
         action: "Transferred".to_string(),

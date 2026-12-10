@@ -88,7 +88,10 @@ pub use transcript::{
     ChildRef, EditChange, FileEdit, Part, Role, TokenUsage, ToolCall, ToolKind, ToolStatus,
     Transcript, Turn,
 };
-pub use transfer::{transfer_session, transfer_session_with_roots, TransferResult, TransferRoots};
+pub use transfer::{
+    copy_session, transfer_session, transfer_session_with_roots, Destination, TransferResult,
+    TransferRoots,
+};
 pub use unified::{AgentHistory, HistoryRoots};
 pub use writer::{
     archive_session, duplicate_session, generate_uuid, rename_session, repath_session,

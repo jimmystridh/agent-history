@@ -12,6 +12,9 @@ pub enum SessionKind {
     /// A Claude Code session the Claude desktop app ran in its virtual
     /// machine (Cowork); read-only, since the app owns its files.
     Cowork,
+    /// An ordinary Claude Code session that the Claude desktop app's Code tab
+    /// also shows.
+    ClaudeDesktop,
 }
 
 impl SessionKind {

@@ -1,6 +1,4 @@
-use agent_history_lib::{
-    transfer_session_with_roots, ConversationMeta, Harness, SessionKind, TransferRoots,
-};
+use agent_history_lib::{copy_session, ConversationMeta, Destination, SessionKind, TransferRoots};
 use anyhow::{anyhow, Result};
 use std::path::PathBuf;
 use std::time::Instant;
@@ -56,7 +54,7 @@ pub(crate) fn duplicate_selected_session(app: &mut App) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn transfer_selected_session(app: &mut App, target_harness: Harness) -> Result<()> {
+pub(crate) fn transfer_selected_session(app: &mut App, destination: Destination) -> Result<()> {
     let selected_row = selected_conversation(app, "transfer")?;
     let messages = app
         .load_messages_for_row(&selected_row)
@@ -64,12 +62,15 @@ pub(crate) fn transfer_selected_session(app: &mut App, target_harness: Harness) 
     let meta = meta_from_row(&selected_row, app.is_viewing_archive());
     let roots = TransferRoots::from(app.roots());
 
-    let result = transfer_session_with_roots(&meta, &messages, target_harness, &roots)
+    let result = copy_session(&meta, &messages, destination, &roots)
         .map_err(|error| anyhow!("{}", error))?;
     let new_row = RowItem {
         id: result.new_id.clone(),
         harness: result.target_harness,
-        kind: SessionKind::File,
+        kind: match destination {
+            Destination::ClaudeDesktop => SessionKind::ClaudeDesktop,
+            _ => SessionKind::File,
+        },
         date_ms: meta.created_at.unwrap_or(selected_row.date_ms),
         path: selected_row.path.clone(),
         first_msg: selected_row.first_msg.clone(),
@@ -91,9 +92,9 @@ pub(crate) fn transfer_selected_session(app: &mut App, target_harness: Harness) 
     }
 
     app.set_status_message(format!(
-        "Transferred {} to {} as {}",
+        "Copied {} to {} as {}",
         selected_row.id,
-        result.target_harness.label(),
+        destination.label(),
         result.new_id
     ));
 

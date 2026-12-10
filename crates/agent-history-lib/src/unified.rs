@@ -176,9 +176,11 @@ impl AgentHistory {
 
         if want(Harness::Claude) {
             if let Ok(mut list) = self.claude.list_conversations() {
-                let mut titles = self.claude_desktop.code_titles();
-                for meta in list.iter_mut().filter(|meta| meta.custom_title.is_none()) {
-                    meta.custom_title = titles.remove(&meta.id);
+                let mut desktop = self.claude_desktop.code_sessions();
+                for meta in &mut list {
+                    if let Some(title) = desktop.remove(&meta.id) {
+                        ClaudeDesktop::apply_code_session(meta, title);
+                    }
                 }
                 out.extend(list);
             }

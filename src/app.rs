@@ -1,4 +1,4 @@
-use agent_history_lib::{archive_root_dir, Harness, HistoryRoots, Transcript};
+use agent_history_lib::{archive_root_dir, Destination, Harness, HistoryRoots, Transcript};
 use anyhow::Result;
 use crossterm::event::KeyCode;
 use std::collections::{HashMap, HashSet};
@@ -774,13 +774,13 @@ impl App {
         self.modals.picker_selected = 0;
     }
 
-    pub(crate) fn transfer_targets_for_selected(&self) -> Vec<Harness> {
+    pub(crate) fn transfer_targets_for_selected(&self) -> Vec<Destination> {
         self.selected_conversation()
-            .map(|row| transfer_targets_for_harness(row.harness))
+            .map(|row| Destination::offered(row.harness, row.kind))
             .unwrap_or_default()
     }
 
-    pub(crate) fn selected_transfer_target(&self) -> Option<Harness> {
+    pub(crate) fn selected_transfer_target(&self) -> Option<Destination> {
         self.transfer_targets_for_selected()
             .get(self.modals.picker_selected)
             .copied()
@@ -869,7 +869,7 @@ impl App {
 }
 
 pub(crate) enum PickerAction {
-    Transfer(Harness),
+    Transfer(Destination),
 }
 
 pub(crate) fn handle_picker_key(app: &mut App, code: KeyCode) -> Option<PickerAction> {
@@ -883,13 +883,6 @@ pub(crate) fn handle_picker_key(app: &mut App, code: KeyCode) -> Option<PickerAc
         _ => {}
     }
     None
-}
-
-fn transfer_targets_for_harness(source: Harness) -> Vec<Harness> {
-    [Harness::Claude, Harness::Codex, Harness::Droid]
-        .into_iter()
-        .filter(|target| *target != source)
-        .collect()
 }
 
 pub(crate) fn spawn_sort(app: &mut App) {
@@ -993,14 +986,18 @@ mod tests {
     }
 
     #[test]
-    fn transfer_targets_exclude_source_harness() {
+    fn transfer_targets_exclude_where_the_session_is() {
         assert_eq!(
-            transfer_targets_for_harness(Harness::Claude),
-            vec![Harness::Codex, Harness::Droid]
+            Destination::offered(Harness::Claude, agent_history_lib::SessionKind::File),
+            vec![
+                Destination::ClaudeDesktop,
+                Destination::Codex,
+                Destination::Droid
+            ]
         );
         assert_eq!(
-            transfer_targets_for_harness(Harness::Opencode),
-            vec![Harness::Claude, Harness::Codex, Harness::Droid]
+            Destination::offered(Harness::Opencode, agent_history_lib::SessionKind::OpenCode),
+            Destination::ALL.to_vec()
         );
     }
 }

@@ -2,8 +2,8 @@
 //! the Session's Harness supports the operation.
 
 use agent_history_lib::{
-    export_html, transfer_session_with_roots, Harness, ResumeCommand, SessionOperation,
-    SessionScope, TransferRoots,
+    copy_session, export_html, Destination, ResumeCommand, SessionOperation, SessionScope,
+    TransferRoots,
 };
 use rune::{PopupAnchor, PopupItem, PopupMenu, TextEdit, Tx};
 
@@ -88,9 +88,14 @@ fn session_menu(s: &App, key: &SessionKey) -> Option<PopupMenu> {
         menu = menu.item(change("repath", "Move to directory…"));
     }
     if supports(SessionOperation::Transfer) {
-        let targets = transfer_targets(meta.harness).map(|harness| {
-            PopupItem::new(format!("transfer:{}", harness.badge()), harness.label())
-        });
+        let targets = Destination::offered_for(&meta)
+            .into_iter()
+            .map(|destination| {
+                PopupItem::new(
+                    format!("transfer:{}", destination.setting()),
+                    destination.label(),
+                )
+            });
         menu = menu.submenu("Copy to", PopupMenu::new().items(targets));
     }
     if supports(SessionOperation::Archive) {
@@ -112,12 +117,6 @@ fn session_menu(s: &App, key: &SessionKey) -> Option<PopupMenu> {
 #[cfg(test)]
 pub fn session_menu_for_tests(s: &App, key: &SessionKey) -> PopupMenu {
     session_menu(s, key).expect("a menu for a listed session")
-}
-
-fn transfer_targets(source: Harness) -> impl Iterator<Item = Harness> {
-    [Harness::Claude, Harness::Codex, Harness::Droid]
-        .into_iter()
-        .filter(move |h| *h != source)
 }
 
 pub fn perform(s: &mut App, key: &SessionKey, action: &str, tx: &mut Tx) {
@@ -224,15 +223,15 @@ pub fn perform(s: &mut App, key: &SessionKey, action: &str, tx: &mut Tx) {
                 if let Some(terminal) = Terminal::from_setting(setting) {
                     resume_in(s, key, terminal);
                 }
-            } else if let Some(badge) = action.strip_prefix("transfer:") {
-                if let Some(target) = Harness::all().iter().copied().find(|h| h.badge() == badge) {
+            } else if let Some(setting) = action.strip_prefix("transfer:") {
+                if let Some(target) = Destination::from_setting(setting) {
                     let roots = TransferRoots::from(&s.roots);
                     run(s, move |history| {
                         let result =
                             history
                                 .get_transcript_for(&meta.locator())
                                 .and_then(|transcript| {
-                                    transfer_session_with_roots(&meta, &transcript, target, &roots)
+                                    copy_session(&meta, &transcript, target, &roots)
                                 });
                         match result {
                             Ok(done) => ActionOutcome {
@@ -822,11 +821,50 @@ mod tests {
         act(
             &mut rt,
             &moved_key,
-            &format!("transfer:{}", Harness::Codex.badge()),
+            &format!("transfer:{}", Destination::Codex.setting()),
         );
         let copied = outcome(&mut rt);
         assert!(copied.title.contains("Codex"), "{}", copied.title);
         assert_eq!(live(&rt, Harness::Codex).len(), codex_before + 1);
+    }
+
+    #[test]
+    fn copies_can_go_to_either_claude_history() {
+        let mut rt = demo();
+        let key = key_titled(&rt, "Fix flaky webhook signature test");
+        let menu = session_menu_for_tests(&rt.state, &key);
+        let offered: Vec<&str> = Destination::ALL
+            .iter()
+            .map(|d| d.setting())
+            .filter(|setting| menu.find(&format!("transfer:{setting}")).is_some())
+            .collect();
+        assert_eq!(offered, ["claude", "claude-desktop", "droid"]);
+
+        let folder = tempfile::tempdir().unwrap();
+        let desktop = rt.state.roots.claude_desktop.clone();
+        std::fs::create_dir_all(&desktop).unwrap();
+        std::fs::write(
+            desktop.join("config.json"),
+            r#"{"lastKnownAccountUuid":"acct","lastActiveOrgUuid":"org"}"#,
+        )
+        .unwrap();
+        let moved = folder.path().display().to_string();
+        rt.update(move |s, _| {
+            let entry = s.catalog.get_mut_for_tests(&key).unwrap();
+            entry.meta.path = Some(moved);
+        });
+        let key = key_titled(&rt, "Fix flaky webhook signature test");
+        act(&mut rt, &key, "transfer:claude-desktop");
+        let copied = outcome(&mut rt);
+        assert_eq!(copied.title, "Copied to Claude Code (desktop app)");
+        rt.update(|s, _| s.load_now());
+        let in_app = rt
+            .state
+            .catalog
+            .entries()
+            .find(|entry| entry.meta.kind == agent_history_lib::SessionKind::ClaudeDesktop)
+            .expect("the copy is listed as a desktop app session");
+        assert_eq!(in_app.source_label(), "Claude desktop");
     }
 
     #[test]

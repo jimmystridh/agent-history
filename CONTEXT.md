@@ -10,6 +10,9 @@ A unified viewer over the local session history of several coding-agent tools, s
 A coding-agent tool whose local history agent-history reads: Claude Code, Codex, Droid, OpenCode, or Antigravity.
 _Avoid_: Provider, agent, backend, source
 
+**Desktop session**:
+A Claude Code Session the Claude desktop app's Code tab lists. Its transcript sits with the terminal's, but the terminal and the app keep separate lists, so a copy into Claude Code goes to one or the other.
+
 **Cowork session**:
 A Claude Code Session the Claude desktop app ran in its own virtual machine. It belongs to the Claude Code Harness, but the app owns its files, so agent-history reads it and never changes it, and it cannot be resumed from a terminal. Its Project is the folder the user picked for it in the app.
 

@@ -11,7 +11,8 @@
 //!   their working directory only exists in the VM, so the record's
 //!   user-selected folder stands in for it.
 //!
-//! Nothing here is written: the app owns these files.
+//! The only thing written is a new Code-tab record, so that a session copied
+//! into Claude Code shows up in the app as well as in the terminal.
 
 use std::collections::HashMap;
 use std::fs;
@@ -19,10 +20,13 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use crate::error::{HistoryError, Result};
 use crate::reader::{ChatReader, ConversationMeta};
 use crate::session::SessionKind;
+use crate::writer::generate_uuid;
 
 const CODE_SESSIONS: &str = "claude-code-sessions";
+const APP_CONFIG: &str = "config.json";
 const COWORK_SESSIONS: &str = "local-agent-mode-sessions";
 const RECORD_PREFIX: &str = "local_";
 
@@ -75,13 +79,91 @@ impl ClaudeDesktop {
         self.root.join(CODE_SESSIONS)
     }
 
-    /// Titles the app shows for its Code-tab sessions, by Claude Code
-    /// session id.
-    pub fn code_titles(&self) -> HashMap<String, String> {
+    /// The app's Code-tab sessions by Claude Code session id, with the
+    /// title it shows for each.
+    pub fn code_sessions(&self) -> HashMap<String, Option<String>> {
         records(&self.code_dir())
             .into_iter()
-            .filter_map(|(_, record)| Some((record.cli_session_id.clone()?, record.title()?)))
+            .filter_map(|(_, record)| Some((record.cli_session_id.clone()?, record.title())))
             .collect()
+    }
+
+    /// Marks a Claude Code session the app's Code tab runs, and gives it the
+    /// app's title when Claude Code has none.
+    pub fn apply_code_session(meta: &mut ConversationMeta, title: Option<String>) {
+        meta.kind = SessionKind::ClaudeDesktop;
+        if meta.custom_title.is_none() {
+            meta.custom_title = title;
+        }
+    }
+
+    /// Records the Claude Code session in `session` in the app's Code tab,
+    /// under the account and organisation the app last used, and returns the
+    /// record's file.
+    pub fn add_code_session(&self, session: &NewCodeSession) -> Result<PathBuf> {
+        let folder = self.active_code_dir()?;
+        if !Path::new(session.cwd).is_dir() {
+            return Err(HistoryError::Unsupported(format!(
+                "the Claude desktop app needs the session's folder, and {} isn't there",
+                session.cwd
+            )));
+        }
+        let id = format!("{RECORD_PREFIX}{}", generate_uuid());
+        let mut record = serde_json::json!({
+            "recordKind": "ccd",
+            "sessionId": id,
+            "cliSessionId": session.cli_session_id,
+            "cwd": session.cwd,
+            "originCwd": session.cwd,
+            "createdAt": session.created_ms,
+            "lastActivityAt": session.updated_ms,
+            "lastFocusedAt": session.updated_ms,
+            "isArchived": false,
+            "isStarred": false,
+            "title": session.title,
+            "titleSource": "user",
+            "permissionMode": "default",
+            "enabledMcpTools": {},
+            "remoteMcpServersConfig": [],
+            "alwaysAllowedReasons": [],
+            "sessionPermissionUpdates": [],
+            "spawnSeed": {},
+        });
+        if let Some(model) = session.model.filter(|model| model.starts_with("claude")) {
+            record["model"] = model.into();
+        }
+        fs::create_dir_all(&folder)?;
+        let file = folder.join(format!("{id}.json"));
+        let staging = folder.join(format!(".{id}.json.tmp"));
+        fs::write(&staging, serde_json::to_vec_pretty(&record)?)?;
+        fs::rename(&staging, &file)?;
+        Ok(file)
+    }
+
+    /// `claude-code-sessions/<account>/<organisation>` for the account and
+    /// organisation the app's settings say it last used.
+    fn active_code_dir(&self) -> Result<PathBuf> {
+        let config: serde_json::Value = fs::read(self.root.join(APP_CONFIG))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        let setting = |key: &str| {
+            config
+                .get(key)
+                .and_then(|value| value.as_str())
+                .filter(|value| !value.is_empty() && !value.contains(['/', '\\', '.']))
+                .map(str::to_string)
+        };
+        match (
+            setting("lastKnownAccountUuid"),
+            setting("lastActiveOrgUuid"),
+        ) {
+            (Some(account), Some(org)) => Ok(self.code_dir().join(account).join(org)),
+            _ => Err(HistoryError::Unsupported(
+                "open the Claude desktop app and sign in first: it hasn't recorded an account yet"
+                    .into(),
+            )),
+        }
     }
 
     /// Cowork sessions that are (`archived`) or are not archived in the app.
@@ -101,10 +183,21 @@ impl ClaudeDesktop {
             if let Some((_, record)) = cowork_record_of(&meta.file) {
                 apply_cowork(meta, &record);
             }
-        } else if meta.custom_title.is_none() {
-            meta.custom_title = self.code_titles().remove(&meta.id);
+        } else if let Some(title) = self.code_sessions().remove(&meta.id) {
+            Self::apply_code_session(meta, title);
         }
     }
+}
+
+/// A Claude Code session to show in the app's Code tab.
+#[derive(Debug, Clone)]
+pub struct NewCodeSession<'a> {
+    pub cli_session_id: &'a str,
+    pub cwd: &'a str,
+    pub title: &'a str,
+    pub model: Option<&'a str>,
+    pub created_ms: i64,
+    pub updated_ms: i64,
 }
 
 /// Every `local_*.json` record two folders below `dir` (account, then
@@ -302,7 +395,12 @@ pub(crate) mod tests {
             serde_json::json!({"cliSessionId": "cli-code", "title": "Security review", "cwd": "/repo"}),
         );
         assert_eq!(
-            desktop.code_titles().get("cli-code").map(String::as_str),
+            desktop
+                .code_sessions()
+                .get("cli-code")
+                .cloned()
+                .flatten()
+                .as_deref(),
             Some("Security review")
         );
 
@@ -322,10 +420,61 @@ pub(crate) mod tests {
         };
         desktop.annotate(&mut meta);
         assert_eq!(meta.title(), Some("Security review"));
-        assert_eq!(meta.kind, SessionKind::File, "still an ordinary session");
+        assert_eq!(meta.kind, SessionKind::ClaudeDesktop);
 
         meta.custom_title = Some("My name".into());
         desktop.annotate(&mut meta);
         assert_eq!(meta.title(), Some("My name"));
+    }
+
+    #[test]
+    fn added_code_sessions_land_in_the_apps_active_organisation() {
+        let home = tempfile::tempdir().unwrap();
+        let desktop = ClaudeDesktop::at(home.path().to_path_buf());
+        let session = NewCodeSession {
+            cli_session_id: "cli-new",
+            cwd: home.path().to_str().unwrap(),
+            title: "Port the parser",
+            model: Some("gpt-5.5-codex"),
+            created_ms: 1_790_000_000_000,
+            updated_ms: 1_790_000_600_000,
+        };
+        assert!(
+            desktop.add_code_session(&session).is_err(),
+            "no account recorded yet"
+        );
+
+        fs::write(
+            home.path().join(APP_CONFIG),
+            r#"{"lastKnownAccountUuid":"acct","lastActiveOrgUuid":"org-2"}"#,
+        )
+        .unwrap();
+        let file = desktop.add_code_session(&session).unwrap();
+        assert_eq!(
+            file.parent().unwrap(),
+            home.path().join(CODE_SESSIONS).join("acct/org-2")
+        );
+        let record: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert_eq!(record["cliSessionId"], "cli-new");
+        assert_eq!(record["cwd"], session.cwd);
+        assert_eq!(record["title"], "Port the parser");
+        assert_eq!(record["isArchived"], false);
+        assert!(record.get("model").is_none(), "not a Claude model");
+        assert_eq!(
+            desktop
+                .code_sessions()
+                .get("cli-new")
+                .cloned()
+                .flatten()
+                .as_deref(),
+            Some("Port the parser"),
+            "the app's own listing sees it"
+        );
+
+        let gone = NewCodeSession {
+            cwd: "/no/such/folder",
+            ..session
+        };
+        assert!(desktop.add_code_session(&gone).is_err(), "needs the folder");
     }
 }

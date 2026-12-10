@@ -53,12 +53,13 @@ impl Entry {
         SessionKey::of(&self.meta)
     }
 
-    /// What ran the Session: its Harness, or the Claude desktop app's Cowork.
+    /// What ran the Session: its Harness, or the Claude desktop app (its Code
+    /// tab or Cowork).
     pub fn source_label(&self) -> &'static str {
-        if self.meta.kind == agent_history_lib::SessionKind::Cowork {
-            "Cowork"
-        } else {
-            self.meta.harness.label()
+        match self.meta.kind {
+            agent_history_lib::SessionKind::Cowork => "Cowork",
+            agent_history_lib::SessionKind::ClaudeDesktop => "Claude desktop",
+            _ => self.meta.harness.label(),
         }
     }
 
@@ -196,6 +197,11 @@ impl Catalog {
 
     pub fn get(&self, key: &SessionKey) -> Option<&Entry> {
         self.entries.get(key)
+    }
+
+    #[cfg(test)]
+    pub fn get_mut_for_tests(&mut self, key: &SessionKey) -> Option<&mut Entry> {
+        self.entries.get_mut(key)
     }
 
     pub fn entries(&self) -> impl Iterator<Item = &Entry> {

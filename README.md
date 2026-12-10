@@ -186,6 +186,10 @@ ah search "database migration"
 # Copy a Claude Code session into Codex history format
 ah --harness claude transfer <session-id> --to codex
 
+# Copy a session into the Claude desktop app's Code tab (or --to claude for
+# Claude Code's terminal history); the two apps keep separate lists
+ah transfer <session-id> --to claude-desktop
+
 # Emit JSON or TOON instead of Markdown
 ah --format json search "panic"
 ah --format toon list
