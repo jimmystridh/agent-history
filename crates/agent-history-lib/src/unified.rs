@@ -93,6 +93,11 @@ impl AgentHistory {
         &self.data_dir
     }
 
+    /// The user's Stars, shared by every frontend.
+    pub fn stars(&self) -> crate::stars::Stars {
+        crate::stars::Stars::at(self.data_dir.join(crate::stars::STARS_FILE))
+    }
+
     /// Access the Claude Code reader (used for archive/rename/repath operations).
     pub fn claude_reader(&self) -> &ChatReader {
         &self.claude

@@ -245,6 +245,7 @@ crates/agent-history-lib/src/
   paths.rs     # Path encoding / archive helpers
   index.rs     # Claude session-index cache
   writer.rs    # Claude archive/rename/duplicate/repath operations
+  stars.rs     # Stars: the user's own marks on sessions, shared by every frontend
 crates/agent-history-cli/src/      # `ah` CLI (list/show/search + Claude-only mutations)
 .github/
   workflows/ci.yml # CI/CD pipeline

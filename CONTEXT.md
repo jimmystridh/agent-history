@@ -30,6 +30,10 @@ _Avoid_: Active session, running session, open session
 The directory a Session was run in, as recorded by its Harness.
 _Avoid_: Path, cwd
 
+**Star**:
+A user's own mark on a Top-level Session, kept by agent-history for every Harness and never written into a Harness's storage. It belongs to the Session's Harness and id, so it survives rename, Working-directory moves and archiving, and is not carried over to copies.
+_Avoid_: Pin (Codex's own flag), favourite, bookmark
+
 **Project**:
 The git repository a Session's Working directory belongs to (worktrees count as their main repository), or the Working directory itself when it is not in a repository.
 _Avoid_: Group, workspace, folder, repo

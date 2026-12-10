@@ -44,6 +44,7 @@ pub mod resume;
 pub mod search;
 pub mod session;
 pub mod settings;
+pub mod stars;
 pub mod tail;
 pub mod transcript;
 pub mod transfer;
@@ -73,6 +74,7 @@ pub use resume::ResumeCommand;
 pub use search::{IndexProgress, SearchHit, SearchIndex, SyncStats};
 pub use session::{SessionKind, SessionLocator, SessionScope};
 pub use settings::Settings;
+pub use stars::{Stars, STARS_FILE};
 pub use tail::{TailChange, TranscriptTail};
 pub use transcript::{
     ChildRef, EditChange, FileEdit, Part, Role, TokenUsage, ToolCall, ToolKind, ToolStatus,
