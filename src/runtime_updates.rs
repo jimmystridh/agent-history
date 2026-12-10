@@ -11,6 +11,7 @@ pub(crate) fn process_background_updates(app: &mut App) -> bool {
     needs_redraw |= apply_full_refresh_result(app);
     needs_redraw |= apply_first_message_results(app);
     needs_redraw |= handle_fs_refresh(app);
+    needs_redraw |= app.semantic.apply_events() && app.modals.show_settings;
 
     needs_redraw
 }

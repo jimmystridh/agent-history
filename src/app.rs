@@ -5,7 +5,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 
-use crate::app_state::{ListState, ModalState, Mode, PickerKind, ViewState, WorkerState};
+use crate::app_state::{
+    ListState, ModalState, Mode, PickerKind, SemanticState, ViewState, WorkerState,
+};
 use crate::background::{spawn_full_refresh_worker, spawn_list_search_worker, spawn_sort_worker};
 use crate::config::{
     load_claude_command_pref, load_filter_pref, load_grouped_mode_pref, load_harness_filter_pref,
@@ -37,6 +39,7 @@ pub(crate) struct App {
     pub(crate) repath_input: bool,
     pub(crate) repath_query: String,
     pub(crate) workers: WorkerState,
+    pub(crate) semantic: SemanticState,
     pub(crate) modals: ModalState,
     pub(crate) resume_session_request: Option<(Harness, String, String)>,
     pub(crate) status_message: Option<String>,
@@ -73,6 +76,7 @@ impl App {
             None
         };
 
+        let roots_for_semantic = roots.clone();
         let mut app = Self {
             projects_dir: projects_dir.clone(),
             roots,
@@ -95,6 +99,7 @@ impl App {
             repath_input: false,
             repath_query: String::new(),
             workers: WorkerState::new(watch_pref, ping_rx),
+            semantic: SemanticState::start(&roots_for_semantic),
             modals: ModalState::new(claude_command_pref.clone(), quit_after_launch_pref),
             resume_session_request: None,
             status_message: None,
@@ -680,6 +685,7 @@ impl App {
     }
 
     pub(crate) fn cancel_settings_modal(&mut self) {
+        self.semantic.confirm_off = false;
         self.modals.show_settings = false;
         self.modals.settings_selected_field = 0;
         self.modals.settings_claude_command = load_claude_command_pref();
@@ -689,6 +695,7 @@ impl App {
     pub(crate) fn save_settings_modal(&mut self) {
         let _ = save_claude_command_pref(&self.modals.settings_claude_command);
         let _ = save_quit_after_launch_pref(self.modals.settings_quit_after_launch);
+        self.semantic.confirm_off = false;
         self.modals.show_settings = false;
         self.modals.settings_selected_field = 0;
     }
@@ -914,6 +921,7 @@ pub(crate) fn spawn_list_search(app: &mut App) {
         generation,
         app.session_source(),
         CaseInsensitiveQuery::new(&app.list.search_query),
+        app.semantic.handles(),
         app.list.all_rows.clone(),
         app.list.sort_key,
         app.list.sort_desc,

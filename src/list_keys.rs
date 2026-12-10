@@ -199,7 +199,7 @@ pub(crate) fn handle_list_key(
             }
         }
         KeyCode::Down if app.modals.show_settings => {
-            if app.modals.settings_selected_field < 1 {
+            if app.modals.settings_selected_field < 2 {
                 app.modals.settings_selected_field += 1;
             }
         }
@@ -215,6 +215,16 @@ pub(crate) fn handle_list_key(
             if app.modals.show_settings && app.modals.settings_selected_field == 1 =>
         {
             app.modals.settings_quit_after_launch = !app.modals.settings_quit_after_launch;
+        }
+        KeyCode::Char(' ')
+            if app.modals.show_settings && app.modals.settings_selected_field == 2 =>
+        {
+            app.toggle_semantic_search();
+        }
+        KeyCode::Char('r')
+            if app.modals.show_settings && app.modals.settings_selected_field == 2 =>
+        {
+            app.rebuild_semantic_index();
         }
         KeyCode::Up if !app.modals.show_settings => {
             if app.list.selected > 0 {

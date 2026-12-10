@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
+use agent_history_lib::semantic::SemanticHandles;
 use agent_history_lib::{AgentHistory, Harness, SearchIndex};
 
 use crate::rows::{load_missing_last_message_times, sort_rows_by, RowItem, SortKey};
@@ -9,6 +10,9 @@ use crate::session_source::SessionSource;
 use crate::text_search::CaseInsensitiveQuery;
 
 const INDEXED_RESULTS: usize = 100_000;
+/// Sessions semantic search adds to a list search: the closest few, above
+/// the model's relevance floor.
+const MEANING_RESULTS: usize = 30;
 
 pub(crate) struct WorkerResult<T> {
     pub(crate) generation: u64,
@@ -37,13 +41,18 @@ pub(crate) fn spawn_list_search_worker(
     generation: u64,
     source: SessionSource,
     query: CaseInsensitiveQuery,
+    semantic: Option<SemanticHandles>,
     all_rows: Vec<RowItem>,
     key: SortKey,
     desc: bool,
 ) -> Receiver<WorkerResult<Vec<RowItem>>> {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
-        let mut results: Vec<RowItem> = match indexed_matches(&source, query.text()) {
+        let matches = indexed_matches(&source, query.text()).map(|mut matches| {
+            matches.extend(meaning_matches(semantic.as_ref(), query.text()));
+            matches
+        });
+        let mut results: Vec<RowItem> = match matches {
             Some(matches) => all_rows
                 .into_iter()
                 .filter(|row| matches.contains(&(row.harness, row.id.clone())))
@@ -83,6 +92,25 @@ fn indexed_matches(source: &SessionSource, query: &str) -> Option<HashSet<(Harne
     index.sync(&history, &sessions, |_| {}).ok()?;
     let hits = index.search(query, INDEXED_RESULTS).ok()?;
     Some(hits.into_iter().map(|hit| (hit.harness, hit.id)).collect())
+}
+
+/// Sessions close in meaning to `query`, when semantic search is on. A
+/// quoted query asks for its exact words only.
+fn meaning_matches(semantic: Option<&SemanticHandles>, query: &str) -> Vec<(Harness, String)> {
+    let Some(handles) = semantic else {
+        return Vec::new();
+    };
+    if agent_history_lib::semantic::hybrid::wants_exact_words(query) {
+        return Vec::new();
+    }
+    let mut embedder = handles.embedder.clone();
+    handles
+        .index
+        .search(&mut embedder, query, MEANING_RESULTS)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|hit| (hit.harness, hit.id))
+        .collect()
 }
 
 /// The index covers live and archived Sessions alike, whichever list the
@@ -168,6 +196,7 @@ mod tests {
                 1,
                 source.clone(),
                 CaseInsensitiveQuery::new(query),
+                None,
                 rows.clone(),
                 SortKey::Created,
                 true,
@@ -202,6 +231,71 @@ mod tests {
             search("ze"),
             ["in-output", "in-prose"],
             "short queries still scan"
+        );
+    }
+
+    #[test]
+    fn list_search_adds_sessions_close_in_meaning_when_semantic_search_is_on() {
+        use agent_history_lib::semantic::{SharedEmbedder, WordHashEmbedder};
+        use agent_history_lib::SemanticSearch;
+
+        let home = TempDir::new().expect("create temp dir");
+        let roots = agent_history_lib::HistoryRoots::under_home(home.path());
+        let project = roots.claude_projects.join("-repo");
+        fs::create_dir_all(&project).expect("create project dir");
+        claude_session(&project, "zebra", "fix the zebracorn parser", "nothing");
+        claude_session(&project, "other", "list files", "nothing");
+        let source = SessionSource::live(roots, None);
+        let rows = source.list_rows(SortKey::Created, true);
+        let history = source.history();
+        SearchIndex::open_for(&history)
+            .expect("open index")
+            .sync(&history, &history.list_sessions(None), |_| {})
+            .expect("build index");
+        let semantic = SemanticSearch::with_stand_in_model(history.data_dir());
+        let handles = SemanticHandles {
+            index: std::sync::Arc::new(semantic.open_index().expect("semantic index")),
+            embedder: SharedEmbedder::new(Box::new(WordHashEmbedder)),
+        };
+        handles
+            .index
+            .sync(
+                &history,
+                &history.list_sessions(None),
+                &mut handles.embedder.clone(),
+                |_| {},
+                &Default::default(),
+            )
+            .expect("embed");
+        let search = |query: &str, semantic: Option<SemanticHandles>| -> Vec<String> {
+            spawn_list_search_worker(
+                1,
+                source.clone(),
+                CaseInsensitiveQuery::new(query),
+                semantic,
+                rows.clone(),
+                SortKey::Created,
+                true,
+            )
+            .recv_timeout(Duration::from_secs(10))
+            .expect("worker result")
+            .value
+            .into_iter()
+            .map(|row| row.id)
+            .collect()
+        };
+
+        assert!(
+            search("zebracorn unicorn", None).is_empty(),
+            "no session has both words"
+        );
+        assert_eq!(
+            search("zebracorn unicorn", Some(handles.clone())),
+            ["zebra"]
+        );
+        assert!(
+            search("\"zebracorn unicorn\"", Some(handles)).is_empty(),
+            "a quoted query wants its exact words"
         );
     }
 

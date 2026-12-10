@@ -15,6 +15,7 @@ mod resume_flow;
 mod rows;
 mod runtime_updates;
 mod screen_render;
+mod semantic_settings;
 mod session_actions;
 mod session_resume;
 mod session_source;

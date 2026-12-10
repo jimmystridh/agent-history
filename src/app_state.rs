@@ -125,6 +125,25 @@ impl ModalState {
     }
 }
 
+/// Semantic search (ADR 0006) as the settings modal shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum SemanticView {
+    Unavailable,
+    Off,
+    Downloading { done: u64, total: u64 },
+    Embedding { done: usize, total: usize },
+    Ready { sessions: usize },
+    Failed(String),
+}
+
+pub(crate) struct SemanticState {
+    pub(crate) worker: Option<agent_history_lib::semantic::SemanticWorker>,
+    pub(crate) events: Option<Receiver<agent_history_lib::semantic::SemanticEvent>>,
+    pub(crate) view: SemanticView,
+    /// Space was pressed once on an on index: the next press deletes it.
+    pub(crate) confirm_off: bool,
+}
+
 pub(crate) struct WorkerState {
     pub(crate) sorting_in_progress: bool,
     pub(crate) sort_generation: u64,

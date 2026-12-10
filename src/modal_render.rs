@@ -114,7 +114,10 @@ pub(crate) fn render_help_modal(f: &mut ratatui::Frame, area: Rect, app: &App) {
     lines.push(shortcut_line("Esc", "Close modal or cancel input"));
     lines.push(shortcut_line("Ctrl+C", "Quit immediately"));
     lines.push(shortcut_line("i", "Show session info for the selection"));
-    lines.push(shortcut_line(",", "Open settings modal"));
+    lines.push(shortcut_line(
+        ",",
+        "Open settings (incl. semantic search: find sessions by meaning)",
+    ));
 
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled("📋 List Mode", list_section_style)));
@@ -355,6 +358,29 @@ pub(crate) fn render_settings_modal(f: &mut ratatui::Frame, area: Rect, app: &Ap
             Style::default().fg(theme::TEXT_DIM)
         },
     )));
+
+    lines.push(Line::from(""));
+
+    let semantic_selected = app.modals.settings_selected_field == 2;
+    let (semantic_state, semantic_keys) = app.semantic.describe();
+    lines.push(Line::from(Span::styled(
+        format!(
+            "{}Semantic search: {}",
+            if semantic_selected { "▸ " } else { "  " },
+            semantic_state
+        ),
+        if semantic_selected {
+            Style::default().fg(theme::PRIMARY)
+        } else {
+            Style::default().fg(theme::TEXT_DIM)
+        },
+    )));
+    if semantic_selected && !semantic_keys.is_empty() {
+        lines.push(Line::from(Span::styled(
+            format!("    {semantic_keys}"),
+            Style::default().fg(theme::TEXT_MUTED),
+        )));
+    }
 
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
