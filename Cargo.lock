@@ -146,6 +146,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_toon_format",
+ "tempfile",
 ]
 
 [[package]]

@@ -10,6 +10,7 @@ pub mod rename;
 pub mod repath;
 pub mod search;
 pub mod show;
+pub mod star;
 pub mod transfer;
 pub mod unarchive;
 

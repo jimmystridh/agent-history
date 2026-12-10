@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use agent_history_lib::{AgentHistory, ConversationMeta, Harness, SessionIndexCache};
 use anyhow::Result;
 use clap::Args;
@@ -9,12 +11,17 @@ pub struct ListArgs {
     /// Include archived Claude Code conversations
     #[arg(short, long)]
     pub archived: bool,
+
+    /// Only starred conversations
+    #[arg(short, long)]
+    pub starred: bool,
 }
 
 fn enrich(
     conv: &ConversationMeta,
     cache: &mut SessionIndexCache,
     archived: bool,
+    stars: &HashSet<(Harness, String)>,
 ) -> ConversationItem {
     let index_entry = cache.find_entry_for_session(&conv.file);
 
@@ -32,6 +39,7 @@ fn enrich(
         created_at: conv.created_at,
         archived,
         is_mission: conv.kind.is_factory_mission(),
+        starred: stars.contains(&(conv.harness, conv.id.clone())),
     }
 }
 
@@ -41,23 +49,27 @@ pub fn execute(
     args: &ListArgs,
 ) -> Result<ConversationListOutput> {
     let mut cache = SessionIndexCache::new();
+    let stars = history.stars().read();
 
     let mut conversations: Vec<ConversationItem> = history
         .list_sessions(filter)
         .iter()
-        .map(|c| enrich(c, &mut cache, false))
+        .map(|c| enrich(c, &mut cache, false, &stars))
         .collect();
 
     if args.archived && (filter.is_none() || filter == Some(Harness::Claude)) {
         let archived_convos: Vec<ConversationItem> = history
             .list_archived_sessions(filter)
             .iter()
-            .map(|c| enrich(c, &mut cache, true))
+            .map(|c| enrich(c, &mut cache, true, &stars))
             .collect();
         conversations.extend(archived_convos);
     }
 
-    conversations.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    if args.starred {
+        conversations.retain(|conv| conv.starred);
+    }
+    conversations.sort_by_key(|conv| std::cmp::Reverse(conv.created_at));
 
     let total = conversations.len();
     Ok(ConversationListOutput {

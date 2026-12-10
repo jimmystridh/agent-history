@@ -22,6 +22,7 @@ pub struct ConversationItem {
     pub created_at: Option<i64>,
     pub archived: bool,
     pub is_mission: bool,
+    pub starred: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -51,6 +52,7 @@ impl Formattable for ConversationListOutput {
 
             let archived_marker = if conv.archived { " [archived]" } else { "" };
             let mission_marker = if conv.is_mission { " 🚀" } else { "" };
+            let star_marker = if conv.starred { " ★" } else { "" };
             let branch_marker = conv
                 .git_branch
                 .as_ref()
@@ -58,9 +60,10 @@ impl Formattable for ConversationListOutput {
                 .unwrap_or_default();
 
             out.push_str(&format!(
-                "- **[{}] {}**{}{}{}\n  {}\n  {}\n\n",
+                "- **[{}] {}**{}{}{}{}\n  {}\n  {}\n\n",
                 conv.harness.badge(),
                 conv.id,
+                star_marker,
                 archived_marker,
                 mission_marker,
                 branch_marker,
@@ -240,6 +243,30 @@ impl Formattable for ActionOutput {
         out.push_str(&format!("**Session:** {}\n", self.id));
         out.push_str(&format!("**From:** {}\n", self.original_path));
         out.push_str(&format!("**To:** {}\n", self.new_path));
+        Ok(out)
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StarOutput {
+    pub action: String,
+    pub id: String,
+    pub harness: Harness,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+impl Formattable for StarOutput {
+    fn format_markdown(&self) -> Result<String> {
+        let mut out = format!(
+            "# {}\n\n**Session:** [{}] {}\n",
+            self.action,
+            self.harness.badge(),
+            self.id
+        );
+        if let Some(title) = &self.title {
+            out.push_str(&format!("**Title:** {title}\n"));
+        }
         Ok(out)
     }
 }

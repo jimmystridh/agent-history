@@ -6,7 +6,7 @@ use agent_history_lib::{AgentHistory, Harness};
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 
-use commands::{archive, duplicate, list, rename, repath, search, show, transfer, unarchive};
+use commands::{archive, duplicate, list, rename, repath, search, show, star, transfer, unarchive};
 use output::{Formattable, OutputFormat};
 
 #[derive(Parser)]
@@ -77,6 +77,12 @@ enum Commands {
 
     /// Change a session's project path (Claude Code, Codex)
     Repath(repath::RepathArgs),
+
+    /// Star a session, for every frontend (any harness)
+    Star(star::StarArgs),
+
+    /// Remove a session's star
+    Unstar(star::StarArgs),
 }
 
 fn main() -> Result<()> {
@@ -96,6 +102,8 @@ fn main() -> Result<()> {
         Commands::Unarchive(args) => unarchive::execute(&history, args)?.format(cli.format)?,
         Commands::Duplicate(args) => duplicate::execute(&history, args)?.format(cli.format)?,
         Commands::Repath(args) => repath::execute(&history, args)?.format(cli.format)?,
+        Commands::Star(args) => star::execute(&history, args, true)?.format(cli.format)?,
+        Commands::Unstar(args) => star::execute(&history, args, false)?.format(cli.format)?,
     };
 
     print!("{}", output);

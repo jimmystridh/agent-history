@@ -26,6 +26,7 @@ searching, and mutating supported sessions.
 
 - Unified session list across Claude Code, Codex, Droid, OpenCode and Antigravity
 - Per-harness badges and filtering
+- Stars on sessions of any harness, shared by the TUI, the CLI and the desktop app
 - Group sessions by working directory
 - Sort by created time, path, or last message time
 - Lazy first-message previews for quick startup on large histories
@@ -119,6 +120,7 @@ List view:
 | `p` | Change selected Claude Code session path |
 | `a` | Archive or restore selected Claude Code session |
 | `A` | Toggle archive view |
+| `*` | Star or unstar selected session |
 | `u` | Undo last archive or restore |
 | `d` | Duplicate selected Claude Code session |
 | `t` | Transfer selected session to another harness format |
@@ -161,6 +163,11 @@ ah list --archived
 
 # List one harness
 ah --harness codex list
+
+# Star a session (any harness), list starred ones, remove a star
+ah star <session-id>
+ah list --starred
+ah unstar <session-id>
 
 # Show one session
 ah show <session-id>
