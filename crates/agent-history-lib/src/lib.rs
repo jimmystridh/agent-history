@@ -36,6 +36,8 @@ pub mod factory;
 pub mod fixtures;
 pub mod harness;
 pub mod index;
+mod json_store;
+pub mod labels;
 pub mod opencode;
 pub mod operations;
 pub mod paths;
@@ -65,6 +67,7 @@ pub use harness::Harness;
 pub use index::{
     index_path_for_session, update_custom_title, SessionIndex, SessionIndexCache, SessionIndexEntry,
 };
+pub use labels::{label_name, Label, LabelBook, LabelColor, Labels, LABELS_FILE};
 pub use opencode::OpenCodeReader;
 pub use operations::{Blocker, MutationOutcome, SessionOperation};
 pub use paths::{

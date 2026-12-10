@@ -34,6 +34,10 @@ _Avoid_: Path, cwd
 A user's own mark on a Top-level Session, kept by agent-history for every Harness and never written into a Harness's storage. It belongs to the Session's Harness and id, so it survives rename, Working-directory moves and archiving, and is not carried over to copies.
 _Avoid_: Pin (Codex's own flag), favourite, bookmark
 
+**Label**:
+A name and colour the user gives Sessions to find them again; a Session can have any number. Like a Star it is kept by agent-history for every Harness, never written into a Harness's storage, belongs to the Session's Harness and id, and is not carried over to copies. Deleting a Label takes it off every Session and never touches the Sessions.
+_Avoid_: Tag (Antigravity's own field), category, folder
+
 **Project**:
 The git repository a Session's Working directory belongs to (worktrees count as their main repository), or the Working directory itself when it is not in a repository.
 _Avoid_: Group, workspace, folder, repo

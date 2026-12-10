@@ -5,14 +5,13 @@
 //! simply match nothing, so a Session that comes back keeps its Star.
 
 use chrono::Utc;
-use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 
 use crate::error::Result;
 use crate::harness::Harness;
+use crate::json_store;
 
 pub const STARS_FILE: &str = "stars.json";
 
@@ -61,47 +60,35 @@ impl Stars {
     /// Stars or unstars a Session. Re-reads the file under a lock first, so
     /// Stars set meanwhile by another frontend are kept.
     pub fn set(&self, harness: Harness, id: &str, starred: bool) -> Result<()> {
-        let dir = self.file.parent().unwrap_or_else(|| Path::new("."));
-        fs::create_dir_all(dir)?;
-        let lock = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(dir.join(format!("{STARS_FILE}.lock")))?;
-        lock.lock_exclusive()?;
-        let mut file = self.load();
-        let present = file
-            .stars
-            .iter()
-            .any(|star| star.harness == harness && star.id == id);
-        match (starred, present) {
-            (true, false) => file.stars.push(Starred {
-                harness,
-                id: id.to_string(),
-                starred_at_ms: Utc::now().timestamp_millis(),
-            }),
-            (false, true) => file
+        json_store::update(&self.file, |file: &mut StarsFile| {
+            let present = file
                 .stars
-                .retain(|star| !(star.harness == harness && star.id == id)),
-            _ => return Ok(()),
-        }
-        let staged = self.file.with_extension("json.tmp");
-        fs::write(&staged, serde_json::to_string_pretty(&file)?)?;
-        fs::rename(&staged, &self.file)?;
-        Ok(())
+                .iter()
+                .any(|star| star.harness == harness && star.id == id);
+            match (starred, present) {
+                (true, false) => file.stars.push(Starred {
+                    harness,
+                    id: id.to_string(),
+                    starred_at_ms: Utc::now().timestamp_millis(),
+                }),
+                (false, true) => file
+                    .stars
+                    .retain(|star| !(star.harness == harness && star.id == id)),
+                _ => return Ok((false, ())),
+            }
+            Ok((true, ()))
+        })
     }
 
     fn load(&self) -> StarsFile {
-        fs::read_to_string(&self.file)
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
+        json_store::read(&self.file)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use tempfile::TempDir;
 
     fn stars(dir: &TempDir) -> Stars {

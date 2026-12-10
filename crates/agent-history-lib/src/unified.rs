@@ -93,6 +93,11 @@ impl AgentHistory {
         &self.data_dir
     }
 
+    /// The user's Labels, shared by every frontend.
+    pub fn labels(&self) -> crate::labels::Labels {
+        crate::labels::Labels::at(self.data_dir.join(crate::labels::LABELS_FILE))
+    }
+
     /// The user's Stars, shared by every frontend.
     pub fn stars(&self) -> crate::stars::Stars {
         crate::stars::Stars::at(self.data_dir.join(crate::stars::STARS_FILE))
