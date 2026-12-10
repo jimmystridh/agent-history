@@ -42,7 +42,13 @@ pub(crate) const CODEX_STATE_SCHEMA: &str = "
         source TEXT NOT NULL DEFAULT 'cli', model_provider TEXT NOT NULL DEFAULT 'openai',
         cwd TEXT NOT NULL, title TEXT NOT NULL,
         archived INTEGER NOT NULL DEFAULT 0, archived_at INTEGER,
-        git_branch TEXT, model TEXT, created_at_ms INTEGER, updated_at_ms INTEGER, name TEXT);
+        git_branch TEXT, model TEXT, created_at_ms INTEGER, updated_at_ms INTEGER, name TEXT,
+        sandbox_policy TEXT NOT NULL DEFAULT '{\"type\":\"read-only\"}',
+        approval_mode TEXT NOT NULL DEFAULT 'on-request',
+        has_user_event INTEGER NOT NULL DEFAULT 0,
+        first_user_message TEXT NOT NULL DEFAULT '', preview TEXT NOT NULL DEFAULT '',
+        recency_at INTEGER NOT NULL DEFAULT 0, recency_at_ms INTEGER NOT NULL DEFAULT 0,
+        thread_source TEXT, originator TEXT, history_mode TEXT NOT NULL DEFAULT 'legacy');
     CREATE TABLE thread_spawn_edges (
         parent_thread_id TEXT NOT NULL, child_thread_id TEXT NOT NULL PRIMARY KEY,
         status TEXT NOT NULL);";

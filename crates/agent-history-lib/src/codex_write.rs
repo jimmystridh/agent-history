@@ -7,7 +7,7 @@
 
 use chrono::{SecondsFormat, Utc};
 use fs2::FileExt;
-use rusqlite::{params, Connection, Transaction};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::Value;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -20,6 +20,84 @@ use crate::formatting::lossy_lines;
 pub struct CodexWriter {
     home: CodexHome,
     backup_root: PathBuf,
+}
+
+/// A thread whose rollout agent-history wrote (a copy from another Harness),
+/// to list in Codex.
+#[derive(Debug, Clone)]
+pub struct NewThread<'a> {
+    pub id: &'a str,
+    pub rollout: &'a Path,
+    pub cwd: &'a str,
+    pub title: &'a str,
+    pub first_user_message: &'a str,
+    pub created_ms: i64,
+    pub updated_ms: i64,
+}
+
+/// Adds `thread` to Codex's `threads` table the way Codex records a thread of
+/// its own, so its apps list it: the preview they filter on, the CLI as its
+/// source, and the sandbox and approval settings of the latest thread.
+pub fn register_thread(home: &CodexHome, thread: &NewThread) -> Result<()> {
+    use rusqlite::types::Value as Sql;
+
+    let mut conn = open_state_db(home, true)?;
+    let tx = conn.transaction()?;
+    let present: std::collections::HashSet<String> = tx
+        .prepare("SELECT name FROM pragma_table_info('threads')")?
+        .query_map([], |row| row.get(0))?
+        .collect::<std::result::Result<_, _>>()?;
+    let (sandbox, approval): (String, String) = tx
+        .query_row(
+            "SELECT sandbox_policy, approval_mode FROM threads
+             ORDER BY updated_at_ms DESC LIMIT 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| (r#"{"type":"read-only"}"#.into(), "on-request".into()));
+    let preview: String = thread.first_user_message.chars().take(400).collect();
+    let text = |value: &str| Sql::Text(value.to_string());
+    let values = [
+        ("id", text(thread.id)),
+        ("rollout_path", text(&thread.rollout.display().to_string())),
+        ("created_at", Sql::Integer(thread.created_ms / 1000)),
+        ("updated_at", Sql::Integer(thread.updated_ms / 1000)),
+        ("created_at_ms", Sql::Integer(thread.created_ms)),
+        ("updated_at_ms", Sql::Integer(thread.updated_ms)),
+        ("recency_at", Sql::Integer(thread.updated_ms / 1000)),
+        ("recency_at_ms", Sql::Integer(thread.updated_ms)),
+        ("source", text("cli")),
+        ("model_provider", text("openai")),
+        ("cwd", text(thread.cwd)),
+        ("title", text(thread.title)),
+        ("sandbox_policy", text(&sandbox)),
+        ("approval_mode", text(&approval)),
+        ("has_user_event", Sql::Integer(1)),
+        ("first_user_message", text(thread.first_user_message)),
+        ("preview", text(&preview)),
+        ("thread_source", text("user")),
+        ("originator", text("codex_cli_rs")),
+        ("history_mode", text("legacy")),
+    ];
+    let (columns, params): (Vec<&str>, Vec<Sql>) = values
+        .into_iter()
+        .filter(|(column, _)| present.contains(*column))
+        .unzip();
+    let sql = format!(
+        "INSERT INTO threads ({}) VALUES ({})",
+        columns
+            .iter()
+            .map(|column| format!("\"{column}\""))
+            .collect::<Vec<_>>()
+            .join(", "),
+        vec!["?"; columns.len()].join(", ")
+    );
+    tx.execute(&sql, rusqlite::params_from_iter(params))?;
+    tx.commit()?;
+    Ok(())
 }
 
 /// What a mutation changed, for callers that refresh their views.

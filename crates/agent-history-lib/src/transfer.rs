@@ -5,6 +5,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::claude_desktop::{ClaudeDesktop, NewCodeSession};
+use crate::codex_store::CodexHome;
+use crate::codex_write::{register_thread, NewThread};
 use crate::error::{HistoryError, Result};
 use crate::formatting::single_line;
 use crate::harness::Harness;
@@ -252,15 +254,28 @@ fn write_copy(
     }
 
     let mut file = File::create(&new_path)?;
-    match target_harness {
-        Harness::Claude => write_claude_jsonl(&mut file, &new_id, cwd, created_ms, messages)?,
-        Harness::Codex => write_codex_jsonl(&mut file, &new_id, cwd, created_ms, messages)?,
+    let written = match target_harness {
+        Harness::Claude => write_claude_jsonl(&mut file, &new_id, cwd, created_ms, messages),
+        Harness::Codex => write_codex_jsonl(&mut file, &new_id, cwd, created_ms, messages),
         Harness::Droid => {
-            write_droid_jsonl(&mut file, &new_id, cwd, created_ms, &summary, messages)?
+            write_droid_jsonl(&mut file, &new_id, cwd, created_ms, &summary, messages)
         }
         Harness::Opencode | Harness::Antigravity => {
             unreachable!("SQLite-backed targets are rejected above")
         }
+    }
+    .and_then(|()| {
+        if target_harness != Harness::Codex {
+            return Ok(());
+        }
+        list_in_codex(
+            meta, &new_id, &new_path, cwd, created_ms, &summary, messages, roots,
+        )
+    });
+    if let Err(error) = written {
+        drop(file);
+        let _ = fs::remove_file(&new_path);
+        return Err(error);
     }
 
     Ok(TransferResult {
@@ -272,6 +287,47 @@ fn write_copy(
         new_path,
         message_count: messages.len(),
     })
+}
+
+/// Codex's apps list threads from its state database, which Codex fills in
+/// only when it resumes a thread; a copy is added there straight away. A
+/// Codex that has never run has no database yet and finds the rollout itself.
+#[allow(clippy::too_many_arguments)]
+fn list_in_codex(
+    meta: &ConversationMeta,
+    new_id: &str,
+    rollout: &Path,
+    cwd: &str,
+    created_ms: i64,
+    summary: &str,
+    messages: &[Entry],
+    roots: &TransferRoots,
+) -> Result<()> {
+    let Some(home) = roots.codex_sessions_dir.parent().map(Path::to_path_buf) else {
+        return Ok(());
+    };
+    let home = CodexHome::at(home);
+    if !home.state_db().exists() {
+        return Ok(());
+    }
+    let first_user_message = messages
+        .iter()
+        .find(|message| message.role == Role::User)
+        .map(|message| message.content.as_str())
+        .unwrap_or(summary);
+    let title = meta.title().map(|title| single_line(title, 120));
+    register_thread(
+        &home,
+        &NewThread {
+            id: new_id,
+            rollout,
+            cwd,
+            title: title.as_deref().unwrap_or(summary),
+            first_user_message,
+            created_ms,
+            updated_ms: message_time(created_ms, messages.len()),
+        },
+    )
 }
 
 fn target_path(
@@ -371,32 +427,126 @@ fn write_codex_jsonl(
         }),
     )?;
 
+    // The model reads `response_item`s; Codex's apps draw the conversation,
+    // and its thread lists find it, from the turn events next to them.
+    let mut turn: Option<CodexTurn> = None;
     for (index, message) in messages.iter().enumerate() {
+        let at = message_time(created_ms, index);
         let role = role_name(message.role);
-        let content_type = if role == "user" {
-            "input_text"
-        } else {
-            "output_text"
-        };
-        write_line(
-            file,
+        if message.role == Role::User || turn.is_none() {
+            if let Some(done) = turn.take() {
+                done.complete(file, at)?;
+            }
+            let started = CodexTurn::start(at);
+            write_line(file, started.started_event())?;
+            turn = Some(started);
+        }
+        let item = |content_type: &str| {
             json!({
-                "timestamp": iso_timestamp(message_time(created_ms, index)),
+                "timestamp": iso_timestamp(at),
                 "type": "response_item",
                 "payload": {
                     "type": "message",
                     "role": role,
-                    "content": [
-                        {
-                            "type": content_type,
-                            "text": message.content
-                        }
-                    ]
+                    "content": [{ "type": content_type, "text": message.content }]
                 }
-            }),
-        )?;
+            })
+        };
+        let event = |payload: Value| json!({ "timestamp": iso_timestamp(at), "type": "event_msg", "payload": payload });
+        match message.role {
+            Role::User => {
+                write_line(file, item("input_text"))?;
+                write_line(
+                    file,
+                    event(json!({
+                        "type": "user_message",
+                        "message": message.content,
+                        "images": [],
+                        "local_images": [],
+                        "audio": [],
+                        "local_audio": [],
+                        "text_elements": []
+                    })),
+                )?;
+            }
+            Role::Assistant => {
+                write_line(
+                    file,
+                    event(json!({
+                        "type": "agent_message",
+                        "message": message.content,
+                        "phase": "final_answer",
+                        "memory_citation": null
+                    })),
+                )?;
+                write_line(file, item("output_text"))?;
+                if let Some(turn) = turn.as_mut() {
+                    turn.last_agent_message = Some(message.content.clone());
+                }
+            }
+        }
+    }
+    if let Some(done) = turn {
+        done.complete(file, message_time(created_ms, messages.len()))?;
     }
     Ok(())
+}
+
+/// One user turn in a Codex rollout, bracketed by the events Codex writes.
+struct CodexTurn {
+    id: String,
+    started_ms: i64,
+    last_agent_message: Option<String>,
+}
+
+impl CodexTurn {
+    fn start(started_ms: i64) -> Self {
+        Self {
+            id: uuid::Uuid::now_v7().to_string(),
+            started_ms,
+            last_agent_message: None,
+        }
+    }
+
+    fn started_event(&self) -> Value {
+        json!({
+            "timestamp": iso_timestamp(self.started_ms),
+            "type": "event_msg",
+            "payload": {
+                "type": "task_started",
+                "turn_attribution": {
+                    "turn_id": self.id,
+                    "turn_trigger": "user",
+                    "parent_turn_id": null,
+                    "initiating_agent_path": null,
+                    "root_turn_id": self.id
+                },
+                "turn_id": self.id,
+                "root_turn_id": self.id,
+                "started_at": self.started_ms / 1000,
+                "collaboration_mode_kind": "default"
+            }
+        })
+    }
+
+    fn complete(self, file: &mut File, completed_ms: i64) -> Result<()> {
+        write_line(
+            file,
+            json!({
+                "timestamp": iso_timestamp(completed_ms),
+                "type": "event_msg",
+                "payload": {
+                    "type": "task_complete",
+                    "root_turn_id": self.id,
+                    "turn_id": self.id,
+                    "last_agent_message": self.last_agent_message,
+                    "started_at": self.started_ms / 1000,
+                    "completed_at": completed_ms / 1000,
+                    "duration_ms": completed_ms - self.started_ms
+                }
+            }),
+        )
+    }
 }
 
 fn write_droid_jsonl(
@@ -694,6 +844,79 @@ mod tests {
             .filter(|entry| entry.file_type().is_file())
             .count();
         assert_eq!(written, 0, "no account recorded, so no transcript either");
+    }
+
+    #[test]
+    fn codex_copies_carry_turn_events_and_are_listed_in_codex() {
+        use crate::codex_store::{read_thread, test_support::create_state_db};
+        let temp = TempDir::new().unwrap();
+        let home = CodexHome::at(temp.path().join(".codex"));
+        let conn = create_state_db(&home);
+        let roots = TransferRoots {
+            codex_sessions_dir: home.sessions_dir(),
+            ..roots(&temp)
+        };
+        let source = meta(Harness::Claude, temp.path().join("source.jsonl"));
+        let done = copy_session(&source, &messages(), Destination::Codex, &roots).unwrap();
+
+        let lines: Vec<Value> = fs::read_to_string(&done.new_path)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let events = |kind: &str| -> Vec<String> {
+            lines
+                .iter()
+                .filter(|line| line["type"] == "event_msg" && line["payload"]["type"] == kind)
+                .map(|line| {
+                    line["payload"]["message"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string()
+                })
+                .collect()
+        };
+        let said = |role: &str| -> Vec<String> {
+            lines
+                .iter()
+                .filter(|line| line["type"] == "response_item" && line["payload"]["role"] == role)
+                .map(|line| {
+                    line["payload"]["content"][0]["text"]
+                        .as_str()
+                        .unwrap()
+                        .to_string()
+                })
+                .collect()
+        };
+        assert_eq!(said("user").len(), 1);
+        assert_eq!(said("assistant").len(), 2);
+        assert_eq!(
+            events("user_message"),
+            said("user"),
+            "Codex draws each user message"
+        );
+        assert_eq!(events("agent_message"), said("assistant"));
+        assert_eq!(events("task_started").len(), 1);
+        assert_eq!(events("task_complete").len(), 1);
+
+        let thread = read_thread(&home, &done.new_id).expect("listed in Codex");
+        assert_eq!(thread.rollout_path, done.new_path);
+        let (preview, has_user_event): (String, i64) = conn
+            .query_row(
+                "SELECT preview, has_user_event FROM threads WHERE id = ?1",
+                [&done.new_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            preview,
+            said("user")[0],
+            "Codex's lists skip threads without one"
+        );
+        assert_eq!(has_user_event, 1);
+
+        let reread = texts(&CodexReader::parse_file(&done.new_path).unwrap().1);
+        assert_eq!(reread.len(), 3, "each message once: {reread:?}");
     }
 
     #[test]
