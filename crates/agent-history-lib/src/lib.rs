@@ -58,7 +58,7 @@ pub mod writer;
 
 pub use antigravity::AntigravityReader;
 pub use antigravity_write::AntigravityWriter;
-pub use claude_desktop::ClaudeDesktop;
+pub use claude_desktop::{open_in_claude_desktop, resume_link, ClaudeDesktop};
 pub use codex::CodexReader;
 pub use codex_store::CodexHome;
 pub use codex_write::{CodexChange, CodexWriter};

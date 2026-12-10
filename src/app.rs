@@ -24,6 +24,7 @@ use crate::text_search::CaseInsensitiveQuery;
 pub(crate) struct App {
     projects_dir: PathBuf,
     roots: HistoryRoots,
+    hands_copies_to_desktop_app: bool,
     viewing_archive: bool,
     harness_filter: Option<Harness>,
     messages_cache: HashMap<String, Transcript>,
@@ -75,6 +76,7 @@ impl App {
         let mut app = Self {
             projects_dir: projects_dir.clone(),
             roots,
+            hands_copies_to_desktop_app: true,
             viewing_archive: false,
             harness_filter: harness_filter_pref,
             messages_cache: HashMap::new(),
@@ -189,6 +191,16 @@ impl App {
 
     pub(crate) fn roots(&self) -> &HistoryRoots {
         &self.roots
+    }
+
+    /// Whether copies into the Claude desktop app are handed to the real
+    /// app, which a demo's made-up history must not be.
+    pub(crate) fn hands_copies_to_desktop_app(&self) -> bool {
+        self.hands_copies_to_desktop_app
+    }
+
+    pub(crate) fn keep_copies_from_desktop_app(&mut self) {
+        self.hands_copies_to_desktop_app = false;
     }
 
     pub(crate) fn is_viewing_archive(&self) -> bool {

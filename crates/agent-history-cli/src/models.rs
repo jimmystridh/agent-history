@@ -344,6 +344,10 @@ pub struct TransferOutput {
     pub original_path: String,
     pub new_path: String,
     pub message_count: usize,
+    /// For a copy into the Claude desktop app: whether the app was asked to
+    /// take it in, or why it couldn't be.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub desktop_app: Option<String>,
 }
 
 impl Formattable for TransferOutput {
@@ -363,6 +367,9 @@ impl Formattable for TransferOutput {
             self.new_path
         ));
         out.push_str(&format!("**Messages:** {}\n", self.message_count));
+        if let Some(desktop_app) = &self.desktop_app {
+            out.push_str(&format!("**Claude desktop app:** {desktop_app}\n"));
+        }
         Ok(out)
     }
 }

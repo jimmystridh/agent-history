@@ -1,4 +1,6 @@
-use agent_history_lib::{copy_session, ConversationMeta, Destination, SessionKind, TransferRoots};
+use agent_history_lib::{
+    copy_session, open_in_claude_desktop, ConversationMeta, Destination, SessionKind, TransferRoots,
+};
 use anyhow::{anyhow, Result};
 use std::path::PathBuf;
 use std::time::Instant;
@@ -91,12 +93,27 @@ pub(crate) fn transfer_selected_session(app: &mut App, destination: Destination)
         }
     }
 
-    app.set_status_message(format!(
-        "Copied {} to {} as {}",
-        selected_row.id,
-        destination.label(),
-        result.new_id
-    ));
+    let handed = result
+        .desktop_link
+        .as_deref()
+        .filter(|_| app.hands_copies_to_desktop_app())
+        .map(open_in_claude_desktop);
+    app.set_status_message(match handed {
+        Some(Err(error)) => format!(
+            "Copied {} as {}, but the Claude desktop app didn't open it ({error}); it shows there after the app restarts",
+            selected_row.id, result.new_id
+        ),
+        Some(Ok(())) => format!(
+            "Copied {} as {}; opening it in the Claude desktop app",
+            selected_row.id, result.new_id
+        ),
+        None => format!(
+            "Copied {} to {} as {}",
+            selected_row.id,
+            destination.label(),
+            result.new_id
+        ),
+    });
 
     Ok(())
 }

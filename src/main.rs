@@ -56,6 +56,9 @@ fn main() -> Result<()> {
 
     // Build app before entering alt screen to avoid blank wait
     let mut app = App::new_with_roots(startup.roots)?;
+    if _demo_temp_dir.is_some() {
+        app.keep_copies_from_desktop_app();
+    }
 
     let mut terminal = TerminalSession::enter()?;
 

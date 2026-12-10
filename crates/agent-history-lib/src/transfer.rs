@@ -4,7 +4,7 @@ use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use crate::claude_desktop::{ClaudeDesktop, NewCodeSession};
+use crate::claude_desktop::resume_link;
 use crate::codex_store::CodexHome;
 use crate::codex_write::{register_thread, NewThread};
 use crate::error::{HistoryError, Result};
@@ -49,7 +49,7 @@ impl From<&crate::unified::HistoryRoots> for TransferRoots {
 
 /// Where a copy of a Session goes. Claude Code has two: its terminal history
 /// (`~/.claude/projects`) and the Claude desktop app's Code tab, which shows
-/// a session from that same history only once it has its own record.
+/// a session from that same history only once the app has taken it in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Destination {
     ClaudeTerminal,
@@ -129,8 +129,9 @@ impl Destination {
     }
 }
 
-/// Copies `meta` to `destination` as a new Session; a copy into the desktop
-/// app is a Claude Code copy that the app's Code tab also lists.
+/// Copies `meta` to `destination` as a new Session. A copy into the desktop
+/// app is a Claude Code copy plus the link that hands it to the app
+/// ([`TransferResult::desktop_link`]), which the caller opens.
 pub fn copy_session(
     meta: &ConversationMeta,
     transcript: &Transcript,
@@ -153,26 +154,9 @@ pub fn copy_session(
             "the Claude desktop app needs the session's folder, and it isn't there".into(),
         ));
     }
-    let result = write_copy(meta, transcript, destination.harness(), roots)?;
+    let mut result = write_copy(meta, transcript, destination.harness(), roots)?;
     if destination == Destination::ClaudeDesktop {
-        let desktop = ClaudeDesktop::at(roots.claude_desktop_dir.clone());
-        let now = Utc::now().timestamp_millis();
-        let title = meta
-            .title()
-            .map(|title| single_line(title, 120))
-            .unwrap_or_else(|| format!("Copied from {}", meta.harness.label()));
-        let added = desktop.add_code_session(&NewCodeSession {
-            cli_session_id: &result.new_id,
-            cwd: meta.path.as_deref().unwrap_or_default(),
-            title: &title,
-            model: meta.model.as_deref(),
-            created_ms: meta.created_at.unwrap_or(now),
-            updated_ms: now,
-        });
-        if let Err(error) = added {
-            let _ = fs::remove_file(&result.new_path);
-            return Err(error);
-        }
+        result.desktop_link = Some(resume_link(&result.new_id));
     }
     Ok(result)
 }
@@ -192,6 +176,10 @@ pub struct TransferResult {
     pub original_path: PathBuf,
     pub new_path: PathBuf,
     pub message_count: usize,
+    /// For a copy into the Claude desktop app: the link that asks the app to
+    /// take the copy into its Code tab and open it. The app reads its session
+    /// list only at start, so without it the copy shows after a restart.
+    pub desktop_link: Option<String>,
 }
 
 pub fn transfer_session(
@@ -286,6 +274,7 @@ fn write_copy(
         original_path: meta.file.clone(),
         new_path,
         message_count: messages.len(),
+        desktop_link: None,
     })
 }
 
@@ -792,35 +781,27 @@ mod tests {
     }
 
     #[test]
-    fn copying_into_the_desktop_app_also_records_it_in_its_code_tab() {
+    fn desktop_copies_are_claude_code_copies_the_app_is_asked_to_take_in() {
         let temp = TempDir::new().unwrap();
         let roots = roots(&temp);
-        fs::create_dir_all(&roots.claude_desktop_dir).unwrap();
-        fs::write(
-            roots.claude_desktop_dir.join("config.json"),
-            r#"{"lastKnownAccountUuid":"acct","lastActiveOrgUuid":"org"}"#,
-        )
-        .unwrap();
         let mut source = meta(Harness::Codex, temp.path().join("rollout.jsonl"));
         source.path = Some(temp.path().display().to_string());
 
         let done = copy_session(&source, &messages(), Destination::ClaudeDesktop, &roots).unwrap();
         assert_eq!(done.target_harness, Harness::Claude);
         assert!(done.new_path.starts_with(&roots.claude_projects_dir));
-        let desktop = ClaudeDesktop::at(roots.claude_desktop_dir.clone());
         assert_eq!(
-            desktop
-                .code_sessions()
-                .get(&done.new_id)
-                .cloned()
-                .flatten()
-                .as_deref(),
-            Some("Source summary")
+            done.desktop_link,
+            Some(format!("claude://resume?session={}", done.new_id))
+        );
+        assert!(
+            !roots.claude_desktop_dir.exists(),
+            "the app writes its own record"
         );
 
         let terminal =
             copy_session(&source, &messages(), Destination::ClaudeTerminal, &roots).unwrap();
-        assert!(!desktop.code_sessions().contains_key(&terminal.new_id));
+        assert_eq!(terminal.desktop_link, None);
 
         let mut claude = meta(Harness::Claude, done.new_path.clone());
         claude.path = source.path.clone();
@@ -829,21 +810,6 @@ mod tests {
             back.new_id, claude.id,
             "a terminal session copies into the app"
         );
-    }
-
-    #[test]
-    fn a_desktop_copy_that_cannot_be_recorded_leaves_nothing_behind() {
-        let temp = TempDir::new().unwrap();
-        let roots = roots(&temp);
-        let mut source = meta(Harness::Codex, temp.path().join("rollout.jsonl"));
-        source.path = Some(temp.path().display().to_string());
-        assert!(copy_session(&source, &messages(), Destination::ClaudeDesktop, &roots).is_err());
-        let written = walkdir::WalkDir::new(&roots.claude_projects_dir)
-            .into_iter()
-            .flatten()
-            .filter(|entry| entry.file_type().is_file())
-            .count();
-        assert_eq!(written, 0, "no account recorded, so no transcript either");
     }
 
     #[test]

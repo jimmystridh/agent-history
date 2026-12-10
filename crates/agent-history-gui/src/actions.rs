@@ -2,8 +2,8 @@
 //! the Session's Harness supports the operation.
 
 use agent_history_lib::{
-    copy_session, export_html, Destination, ResumeCommand, SessionOperation, SessionScope,
-    TransferRoots,
+    copy_session, export_html, open_in_claude_desktop, Destination, ResumeCommand,
+    SessionOperation, SessionScope, TransferRoots,
 };
 use rune::{PopupAnchor, PopupItem, PopupMenu, TextEdit, Tx};
 
@@ -226,6 +226,7 @@ pub fn perform(s: &mut App, key: &SessionKey, action: &str, tx: &mut Tx) {
             } else if let Some(setting) = action.strip_prefix("transfer:") {
                 if let Some(target) = Destination::from_setting(setting) {
                     let roots = TransferRoots::from(&s.roots);
+                    let hands_to_desktop_app = s.demo.is_none();
                     run(s, move |history| {
                         let result =
                             history
@@ -233,8 +234,35 @@ pub fn perform(s: &mut App, key: &SessionKey, action: &str, tx: &mut Tx) {
                                 .and_then(|transcript| {
                                     copy_session(&meta, &transcript, target, &roots)
                                 });
-                        match result {
-                            Ok(done) => ActionOutcome {
+                        let done = match result {
+                            Ok(done) => done,
+                            Err(error) => return failure("Couldn't copy", error.to_string()),
+                        };
+                        let handed = done
+                            .desktop_link
+                            .as_deref()
+                            .filter(|_| hands_to_desktop_app)
+                            .map(open_in_claude_desktop);
+                        match handed {
+                            Some(Err(error)) => ActionOutcome {
+                                message: "Copied, but the Claude desktop app didn't open it".into(),
+                                detail: Some(format!(
+                                    "{error}. It shows there after the app restarts."
+                                )),
+                                failed: true,
+                                select: None,
+                                refresh: true,
+                                undo: None,
+                            },
+                            Some(Ok(())) => ActionOutcome {
+                                message: format!("Copied to {}", target.label()),
+                                detail: Some("Opening it in the Claude desktop app".into()),
+                                failed: false,
+                                select: None,
+                                refresh: true,
+                                undo: None,
+                            },
+                            None => ActionOutcome {
                                 message: format!("Copied to {}", target.label()),
                                 detail: Some(format!("New session {}", done.new_id)),
                                 failed: false,
@@ -242,7 +270,6 @@ pub fn perform(s: &mut App, key: &SessionKey, action: &str, tx: &mut Tx) {
                                 refresh: true,
                                 undo: None,
                             },
-                            Err(error) => failure("Couldn't copy", error.to_string()),
                         }
                     });
                 }
@@ -841,13 +868,6 @@ mod tests {
         assert_eq!(offered, ["claude", "claude-desktop", "droid"]);
 
         let folder = tempfile::tempdir().unwrap();
-        let desktop = rt.state.roots.claude_desktop.clone();
-        std::fs::create_dir_all(&desktop).unwrap();
-        std::fs::write(
-            desktop.join("config.json"),
-            r#"{"lastKnownAccountUuid":"acct","lastActiveOrgUuid":"org"}"#,
-        )
-        .unwrap();
         let moved = folder.path().display().to_string();
         rt.update(move |s, _| {
             let entry = s.catalog.get_mut_for_tests(&key).unwrap();
@@ -857,14 +877,20 @@ mod tests {
         act(&mut rt, &key, "transfer:claude-desktop");
         let copied = outcome(&mut rt);
         assert_eq!(copied.title, "Copied to Claude Code (desktop app)");
+        let new_id = copied
+            .detail
+            .as_deref()
+            .and_then(|detail| detail.strip_prefix("New session "))
+            .expect("demo copies are not handed to the real app")
+            .to_string();
         rt.update(|s, _| s.load_now());
-        let in_app = rt
-            .state
-            .catalog
-            .entries()
-            .find(|entry| entry.meta.kind == agent_history_lib::SessionKind::ClaudeDesktop)
-            .expect("the copy is listed as a desktop app session");
-        assert_eq!(in_app.source_label(), "Claude desktop");
+        assert!(
+            rt.state
+                .catalog
+                .entries()
+                .any(|entry| entry.meta.id == new_id && entry.meta.harness == Harness::Claude),
+            "the copy is in Claude Code's history, where the app takes it from"
+        );
     }
 
     #[test]

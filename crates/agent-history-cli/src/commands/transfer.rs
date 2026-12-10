@@ -1,5 +1,6 @@
 use agent_history_lib::{
-    copy_session, AgentHistory, ConversationMeta, Destination, Harness, TransferRoots,
+    copy_session, open_in_claude_desktop, AgentHistory, ConversationMeta, Destination, Harness,
+    TransferRoots,
 };
 use anyhow::{anyhow, Result};
 use clap::{Args, ValueEnum};
@@ -63,6 +64,14 @@ pub fn execute(
         original_path: result.original_path.display().to_string(),
         new_path: result.new_path.display().to_string(),
         message_count: result.message_count,
+        desktop_app: result.desktop_link.as_deref().map(|link| {
+            match open_in_claude_desktop(link) {
+                Ok(()) => "opening it".to_string(),
+                Err(error) => format!(
+                    "couldn't ask it to open the copy ({error}); it shows there after the app restarts"
+                ),
+            }
+        }),
     })
 }
 
