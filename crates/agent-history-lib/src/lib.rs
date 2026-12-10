@@ -22,6 +22,7 @@ mod antigravity_pb;
 mod claude_parse;
 mod codex_parse;
 mod formatting;
+mod head_cache;
 mod injected;
 
 pub mod antigravity;

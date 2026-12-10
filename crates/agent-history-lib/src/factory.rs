@@ -11,14 +11,20 @@ use walkdir::WalkDir;
 use crate::error::{HistoryError, Result};
 use crate::formatting::{parse_rfc3339_ms, single_line};
 use crate::harness::Harness;
+use crate::head_cache::HeadCache;
 use crate::reader::{line_timestamp, ChatReader, ConversationMeta};
 use crate::session::SessionKind;
 use crate::transcript::{ChildRef, Part, Role, ToolKind, Transcript, TranscriptBuilder, TurnMeta};
+
+/// What listing reads from the head of a session file: its metadata and
+/// the session that started it, if any.
+type SessionHead = (ConversationMeta, Option<String>);
 
 /// Reader for Factory Droid sessions and missions stored under `~/.factory`.
 pub struct FactoryReader {
     sessions_root: PathBuf,
     missions_root: PathBuf,
+    heads: HeadCache<SessionHead>,
 }
 
 impl FactoryReader {
@@ -27,10 +33,7 @@ impl FactoryReader {
         let factory = dirs::home_dir()
             .unwrap_or_else(|| PathBuf::from(""))
             .join(".factory");
-        Self {
-            sessions_root: factory.join("sessions"),
-            missions_root: factory.join("missions"),
-        }
+        Self::with_root(factory)
     }
 
     /// Create a reader rooted at an explicit factory directory.
@@ -38,6 +41,7 @@ impl FactoryReader {
         Self {
             sessions_root: factory_dir.join("sessions"),
             missions_root: factory_dir.join("missions"),
+            heads: HeadCache::new(),
         }
     }
 
@@ -67,127 +71,15 @@ impl FactoryReader {
         if !self.sessions_root.exists() {
             return Ok(vec![]);
         }
-        let mut list: Vec<(ConversationMeta, Option<String>)> = Vec::new();
-        for entry in WalkDir::new(&self.sessions_root)
+        let files = WalkDir::new(&self.sessions_root)
             .max_depth(2)
             .into_iter()
             .filter_map(|e| e.ok())
-        {
-            let path = entry.path();
-            if !path.is_file() || path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
-                continue;
-            }
-            let mut id = String::new();
-            let mut cwd: Option<String> = None;
-            let mut title: Option<String> = None;
-            let mut calling: Option<String> = None;
-            let mut created_at: Option<i64> = None;
-            let mut first_user: Option<String> = None;
-            let mut has_data = false;
-            let mut line_count = 0usize;
-
-            if let Ok(file) = fs::File::open(path) {
-                for line_str in BufReader::new(file)
-                    .lines()
-                    .map_while(std::result::Result::ok)
-                {
-                    line_count += 1;
-                    // Listing only needs metadata from the head of the file;
-                    // full previews are loaded lazily by the first-message worker.
-                    if line_count > 50 {
-                        break;
-                    }
-                    let v: Value = match serde_json::from_str(&line_str) {
-                        Ok(v) => v,
-                        Err(_) => continue,
-                    };
-                    has_data = true;
-                    let t = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
-                    if t == "session_start" {
-                        if id.is_empty() {
-                            id = v
-                                .get("id")
-                                .and_then(|x| x.as_str())
-                                .unwrap_or("")
-                                .to_string();
-                        }
-                        if cwd.is_none() {
-                            cwd = v.get("cwd").and_then(|x| x.as_str()).map(|s| s.to_string());
-                        }
-                        if title.is_none() {
-                            title = v
-                                .get("title")
-                                .and_then(|x| x.as_str())
-                                .map(|s| s.to_string());
-                        }
-                        if calling.is_none() {
-                            calling = v
-                                .get("callingSessionId")
-                                .and_then(|x| x.as_str())
-                                .filter(|parent| !parent.is_empty())
-                                .map(str::to_string);
-                        }
-                    }
-                    if created_at.is_none() {
-                        created_at = line_timestamp(&v);
-                    }
-                    if first_user.is_none() && t == "message" {
-                        if let Some(role) = v
-                            .get("message")
-                            .and_then(|m| m.get("role"))
-                            .and_then(|x| x.as_str())
-                        {
-                            if role == "user" {
-                                first_user = v
-                                    .get("message")
-                                    .and_then(|m| m.get("content"))
-                                    .and_then(|c| c.as_array())
-                                    .map(|arr| {
-                                        arr.iter()
-                                            .filter_map(|p| {
-                                                p.get("text")
-                                                    .and_then(|x| x.as_str())
-                                                    .map(String::from)
-                                            })
-                                            .collect::<Vec<_>>()
-                                            .join("\n")
-                                    });
-                            }
-                        }
-                    }
-                }
-            }
-
-            if !has_data {
-                continue;
-            }
-            if id.is_empty() {
-                id = path
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("")
-                    .to_string();
-            }
-            let summary = title
-                .as_deref()
-                .map(|s| single_line(s, 240))
-                .or_else(|| first_user.as_deref().map(|s| single_line(s, 240)));
-            let meta = ConversationMeta {
-                id,
-                harness: Harness::Droid,
-                path: cwd,
-                created_at,
-                file: path.to_path_buf(),
-                summary,
-                custom_title: title,
-                updated_at: None,
-                kind: SessionKind::File,
-                archived: false,
-                git_branch: None,
-                model: None,
-            };
-            list.push((meta, calling));
-        }
+            .map(walkdir::DirEntry::into_path)
+            .filter(|path| {
+                path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("jsonl")
+            });
+        let list = self.heads.read_all(files, read_session_head);
         let ids: HashSet<String> = list.iter().map(|(meta, _)| meta.id.clone()).collect();
         Ok(list
             .into_iter()
@@ -407,6 +299,119 @@ impl FactoryReader {
         }
         None
     }
+}
+
+/// Reads a session file's metadata from its first lines; full previews are
+/// loaded lazily by the first-message worker.
+fn read_session_head(path: &Path) -> Option<SessionHead> {
+    let mut id = String::new();
+    let mut cwd: Option<String> = None;
+    let mut title: Option<String> = None;
+    let mut calling: Option<String> = None;
+    let mut created_at: Option<i64> = None;
+    let mut first_user: Option<String> = None;
+    let mut has_data = false;
+    let mut line_count = 0usize;
+
+    if let Ok(file) = fs::File::open(path) {
+        for line_str in BufReader::new(file)
+            .lines()
+            .map_while(std::result::Result::ok)
+        {
+            line_count += 1;
+            // Listing only needs metadata from the head of the file;
+            // full previews are loaded lazily by the first-message worker.
+            if line_count > 50 {
+                break;
+            }
+            let v: Value = match serde_json::from_str(&line_str) {
+                Ok(v) => v,
+                Err(_) => continue,
+            };
+            has_data = true;
+            let t = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
+            if t == "session_start" {
+                if id.is_empty() {
+                    id = v
+                        .get("id")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                }
+                if cwd.is_none() {
+                    cwd = v.get("cwd").and_then(|x| x.as_str()).map(|s| s.to_string());
+                }
+                if title.is_none() {
+                    title = v
+                        .get("title")
+                        .and_then(|x| x.as_str())
+                        .map(|s| s.to_string());
+                }
+                if calling.is_none() {
+                    calling = v
+                        .get("callingSessionId")
+                        .and_then(|x| x.as_str())
+                        .filter(|parent| !parent.is_empty())
+                        .map(str::to_string);
+                }
+            }
+            if created_at.is_none() {
+                created_at = line_timestamp(&v);
+            }
+            if first_user.is_none() && t == "message" {
+                if let Some(role) = v
+                    .get("message")
+                    .and_then(|m| m.get("role"))
+                    .and_then(|x| x.as_str())
+                {
+                    if role == "user" {
+                        first_user = v
+                            .get("message")
+                            .and_then(|m| m.get("content"))
+                            .and_then(|c| c.as_array())
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(|p| {
+                                        p.get("text").and_then(|x| x.as_str()).map(String::from)
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join("\n")
+                            });
+                    }
+                }
+            }
+        }
+    }
+
+    if !has_data {
+        return None;
+    }
+    if id.is_empty() {
+        id = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_string();
+    }
+    let summary = title
+        .as_deref()
+        .map(|s| single_line(s, 240))
+        .or_else(|| first_user.as_deref().map(|s| single_line(s, 240)));
+    let meta = ConversationMeta {
+        id,
+        harness: Harness::Droid,
+        path: cwd,
+        created_at,
+        file: path.to_path_buf(),
+        summary,
+        custom_title: title,
+        updated_at: None,
+        kind: SessionKind::File,
+        archived: false,
+        git_branch: None,
+        model: None,
+    };
+    Some((meta, calling))
 }
 
 impl Default for FactoryReader {

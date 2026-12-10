@@ -9,6 +9,7 @@ use walkdir::WalkDir;
 use crate::claude_parse::parse_claude_file;
 use crate::error::{HistoryError, Result};
 use crate::harness::Harness;
+use crate::head_cache::HeadCache;
 use crate::session::{SessionKind, SessionLocator};
 use crate::transcript::Transcript;
 
@@ -150,19 +151,21 @@ pub fn short_path(p: &str) -> String {
 
 pub struct ChatReader {
     projects_root: PathBuf,
+    heads: HeadCache<ConversationMeta>,
 }
 
 impl ChatReader {
     pub fn new() -> Self {
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from(""));
         let projects = home.join(".claude").join("projects");
-        Self {
-            projects_root: projects,
-        }
+        Self::with_projects_dir(projects)
     }
 
     pub fn with_projects_dir(dir: PathBuf) -> Self {
-        Self { projects_root: dir }
+        Self {
+            projects_root: dir,
+            heads: HeadCache::new(),
+        }
     }
 
     pub fn projects_dir(&self) -> &Path {
@@ -174,123 +177,20 @@ impl ChatReader {
         if !projects.exists() {
             return Ok(vec![]);
         }
-        let mut list = Vec::new();
-        for entry in WalkDir::new(&projects)
+        let files = WalkDir::new(&projects)
             .max_depth(2)
             .into_iter()
             .filter_map(|e| e.ok())
-        {
-            let path = entry.path();
-            if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
-                let id = path
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("")
-                    .to_string();
-                if id.is_empty() {
-                    continue;
-                }
-                if id.starts_with("agent-") {
-                    continue;
-                }
-                let (summary, custom_title, cwd, created_at, has_conversation_data) =
-                    if let Ok(file) = File::open(path) {
-                        let reader = BufReader::new(file);
-                        let mut summary: Option<String> = None;
-                        let mut custom_title: Option<String> = None;
-                        let mut cwd = None;
-                        let mut created_at = None;
-                        let mut has_conversation_data = false;
-                        let mut line_count = 0usize;
-
-                        for line_str in reader.lines().map_while(std::result::Result::ok) {
-                            line_count += 1;
-                            // Listing only needs the head of the file; full previews
-                            // are loaded lazily by the first-message worker.
-                            if line_count > 50 {
-                                break;
-                            }
-                            if let Ok(v) = serde_json::from_str::<Value>(&line_str) {
-                                if v.get("message").is_some()
-                                    || v.get("role").is_some()
-                                    || v.get("content").is_some()
-                                    || v.get("toolUseResult").is_some()
-                                {
-                                    has_conversation_data = true;
-                                }
-                                if let Some(t) = v.get("type").and_then(|x| x.as_str()) {
-                                    if t == "summary" && summary.is_none() {
-                                        summary = v
-                                            .get("summary")
-                                            .and_then(|x| x.as_str())
-                                            .map(|s| s.to_string());
-                                    }
-                                    if t == "custom-title" {
-                                        custom_title = v
-                                            .get("customTitle")
-                                            .and_then(|x| x.as_str())
-                                            .map(|s| s.to_string());
-                                    }
-                                    if matches!(
-                                        t,
-                                        "user"
-                                            | "assistant"
-                                            | "message_start"
-                                            | "message_stop"
-                                            | "content_block_start"
-                                            | "content_block_delta"
-                                    ) {
-                                        has_conversation_data = true;
-                                    }
-                                }
-
-                                if cwd.is_none() || created_at.is_none() {
-                                    let (maybe_cwd, maybe_created) = extract_metadata_fields(&v);
-                                    if cwd.is_none() {
-                                        cwd = maybe_cwd;
-                                    }
-                                    if created_at.is_none() {
-                                        created_at = maybe_created;
-                                    }
-                                }
-                            }
-                        }
-                        (
-                            summary,
-                            custom_title,
-                            cwd,
-                            created_at,
-                            has_conversation_data,
-                        )
-                    } else {
-                        (None, None, None, None, false)
-                    };
-
-                // Ignore empty/corrupt stub files that don't contain conversation content.
-                if !has_conversation_data
-                    && summary.is_none()
-                    && custom_title.is_none()
-                    && cwd.is_none()
-                    && created_at.is_none()
-                {
-                    continue;
-                }
-                list.push(ConversationMeta {
-                    id,
-                    harness: Harness::Claude,
-                    path: cwd,
-                    created_at,
-                    file: path.to_path_buf(),
-                    summary,
-                    custom_title,
-                    updated_at: None,
-                    kind: SessionKind::File,
-                    archived: false,
-                    git_branch: None,
-                    model: None,
-                });
-            }
-        }
+            .map(walkdir::DirEntry::into_path)
+            .filter(|path| {
+                path.is_file()
+                    && path.extension().and_then(|e| e.to_str()) == Some("jsonl")
+                    && path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|id| !id.is_empty() && !id.starts_with("agent-"))
+            });
+        let list = self.heads.read_all(files, read_conversation_head);
         Ok(list)
     }
 
@@ -376,6 +276,109 @@ fn scan_message_time<P: AsRef<Path>>(file: P, choose: impl Fn(i64, i64) -> i64) 
         });
     }
     best
+}
+
+/// Reads a Claude Code session file's metadata from its first lines; full
+/// previews are loaded lazily by the first-message worker. Empty or corrupt
+/// stub files give nothing.
+fn read_conversation_head(path: &Path) -> Option<ConversationMeta> {
+    let id = path.file_stem()?.to_str()?.to_string();
+    let (summary, custom_title, cwd, created_at, has_conversation_data) =
+        if let Ok(file) = File::open(path) {
+            let reader = BufReader::new(file);
+            let mut summary: Option<String> = None;
+            let mut custom_title: Option<String> = None;
+            let mut cwd = None;
+            let mut created_at = None;
+            let mut has_conversation_data = false;
+            let mut line_count = 0usize;
+
+            for line_str in reader.lines().map_while(std::result::Result::ok) {
+                line_count += 1;
+                // Listing only needs the head of the file; full previews
+                // are loaded lazily by the first-message worker.
+                if line_count > 50 {
+                    break;
+                }
+                if let Ok(v) = serde_json::from_str::<Value>(&line_str) {
+                    if v.get("message").is_some()
+                        || v.get("role").is_some()
+                        || v.get("content").is_some()
+                        || v.get("toolUseResult").is_some()
+                    {
+                        has_conversation_data = true;
+                    }
+                    if let Some(t) = v.get("type").and_then(|x| x.as_str()) {
+                        if t == "summary" && summary.is_none() {
+                            summary = v
+                                .get("summary")
+                                .and_then(|x| x.as_str())
+                                .map(|s| s.to_string());
+                        }
+                        if t == "custom-title" {
+                            custom_title = v
+                                .get("customTitle")
+                                .and_then(|x| x.as_str())
+                                .map(|s| s.to_string());
+                        }
+                        if matches!(
+                            t,
+                            "user"
+                                | "assistant"
+                                | "message_start"
+                                | "message_stop"
+                                | "content_block_start"
+                                | "content_block_delta"
+                        ) {
+                            has_conversation_data = true;
+                        }
+                    }
+
+                    if cwd.is_none() || created_at.is_none() {
+                        let (maybe_cwd, maybe_created) = extract_metadata_fields(&v);
+                        if cwd.is_none() {
+                            cwd = maybe_cwd;
+                        }
+                        if created_at.is_none() {
+                            created_at = maybe_created;
+                        }
+                    }
+                }
+            }
+            (
+                summary,
+                custom_title,
+                cwd,
+                created_at,
+                has_conversation_data,
+            )
+        } else {
+            (None, None, None, None, false)
+        };
+
+    // Ignore empty/corrupt stub files that don't contain conversation content.
+    if !has_conversation_data
+        && summary.is_none()
+        && custom_title.is_none()
+        && cwd.is_none()
+        && created_at.is_none()
+    {
+        return None;
+    }
+    Some(ConversationMeta {
+        id,
+        harness: Harness::Claude,
+        path: cwd,
+        created_at,
+        file: path.to_path_buf(),
+        summary,
+        custom_title,
+        updated_at: None,
+        kind: SessionKind::File,
+        archived: false,
+        git_branch: None,
+        model: None,
+    })
 }
 
 impl Default for ChatReader {
