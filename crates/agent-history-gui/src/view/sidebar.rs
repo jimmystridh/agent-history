@@ -282,34 +282,23 @@ fn archive_button(s: &App, key: &SessionKey, k: &'static Kit) -> Option<El> {
         .control_size(ControlSize::Small)
         .variant(IconButtonVariant::GhostMuted)
         .label(label);
-    let built = match s.blocker(key) {
-        Some(blocker) => k.disabled_dim_alpha(
-            button.help(blocker.reason(&label.to_lowercase())).build(k),
-            true,
-            0.45,
-        ),
-        None => {
-            let action_key = key.clone();
-            let action = if operation == SessionOperation::Archive {
-                "archive"
-            } else {
-                "unarchive"
-            };
-            button
-                .help(if operation == SessionOperation::Archive {
-                    "Archive (⌘⌫)".to_string()
-                } else {
-                    label.to_string()
-                })
-                .on_press(move |s: &mut App, tx: &mut Tx| {
-                    if s.selected.as_ref() == Some(&action_key) {
-                        s.select_neighbour(true);
-                    }
-                    crate::actions::perform(s, &action_key, action, tx);
-                })
-                .build(k)
-        }
+    let blocker = s.blocker(key);
+    let help = match (blocker, operation) {
+        (Some(blocker), _) => blocker.reason(&label.to_lowercase()),
+        (None, SessionOperation::Archive) => "Archive (⌘⌫)".to_string(),
+        (None, _) => label.to_string(),
     };
+    let action_key = key.clone();
+    let built = k.disabled_dim_alpha(
+        button
+            .help(help)
+            .on_press(move |s: &mut App, tx: &mut Tx| {
+                crate::actions::press_archive_button(s, &action_key, operation, tx)
+            })
+            .build(k),
+        blocker.is_some(),
+        0.45,
+    );
     Some(built.key("archive").focusable(false))
 }
 

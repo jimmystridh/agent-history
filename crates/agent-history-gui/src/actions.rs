@@ -368,6 +368,33 @@ pub fn undo(s: &mut App, toast: Option<u64>) {
     });
 }
 
+/// The archive (or restore) button on a sidebar row. When the Session can't
+/// be changed right now, says why instead of doing nothing.
+pub fn press_archive_button(
+    s: &mut App,
+    key: &SessionKey,
+    operation: SessionOperation,
+    tx: &mut Tx,
+) {
+    let (verb, action) = if operation == SessionOperation::Archive {
+        ("archive", "archive")
+    } else {
+        ("restore", "unarchive")
+    };
+    if let Some(blocker) = s.blocker(key) {
+        s.toast(
+            &format!("Can't {verb} this session"),
+            Some(blocker.reason(verb)),
+            true,
+        );
+        return;
+    }
+    if s.selected.as_ref() == Some(key) {
+        s.select_neighbour(true);
+    }
+    perform(s, key, action, tx);
+}
+
 pub fn archive_selected(s: &mut App, tx: &mut Tx) {
     let Some(key) = s.selected.clone() else {
         return;
@@ -645,6 +672,42 @@ mod tests {
         }
         assert_eq!(enabled(&rt, "open-elsewhere"), Some(false), "says why");
         assert_eq!(enabled(&rt, "export"), Some(true), "reading still works");
+    }
+
+    #[test]
+    fn archive_button_on_a_session_open_in_codex_says_why() {
+        let mut rt = demo();
+        let key = key_titled(&rt, "Fix flaky webhook signature test");
+        let lock = rt
+            .state
+            .roots
+            .codex_home
+            .join("thread-writer-locks")
+            .join(format!("{}.lock", key.id));
+        std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+        let held = std::fs::File::create(&lock).unwrap();
+        fs2::FileExt::lock_exclusive(&held).unwrap();
+        let pressed = key.clone();
+        rt.update(move |s, tx| {
+            s.hover_row(&pressed, true);
+            press_archive_button(s, &pressed, SessionOperation::Archive, tx);
+        });
+
+        let toast = rt
+            .state
+            .toasts
+            .last()
+            .expect("a toast explains the refusal");
+        assert!(toast.failed);
+        assert_eq!(toast.title, "Can't archive this session");
+        assert_eq!(
+            toast.detail.as_deref(),
+            Some("Open in Codex: close it there to archive")
+        );
+        assert!(
+            live(&rt, Harness::Codex).iter().any(|m| m.id == key.id),
+            "the session stays where it is"
+        );
     }
 
     fn starred_keys(rt: &Runtime<App>) -> Vec<SessionKey> {
