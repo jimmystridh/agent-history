@@ -11,8 +11,9 @@
 //!   their working directory only exists in the VM, so the record's
 //!   user-selected folder stands in for it.
 //!
-//! The only thing written is a new Code-tab record, so that a session copied
-//! into Claude Code shows up in the app as well as in the terminal.
+//! Nothing here writes the app's records: a copy reaches the Code tab by
+//! opening the app's own `claude://resume` link, so the running app adds it
+//! without a restart.
 
 use std::collections::HashMap;
 use std::fs;
