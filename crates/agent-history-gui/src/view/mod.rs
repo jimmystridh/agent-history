@@ -86,7 +86,10 @@ fn toolbar(s: &App, k: &'static Kit) -> Toolbar {
             .control_size(ControlSize::Small)
             .variant(IconButtonVariant::GhostMuted)
             .label("Remove star")
-            .help("Remove star (⌘D)")
+            .help(crate::shortcuts::with_hint(
+                "Remove star",
+                crate::shortcuts::Command::Star,
+            ))
             .on_press(move |s: &mut App| s.toggle_star(&star_key))
             .build(k)
             .key("header-star"),
@@ -98,6 +101,10 @@ fn toolbar(s: &App, k: &'static Kit) -> Toolbar {
     let menu = IconButton::new(&icons::OUTLINE_DOTS)
         .variant(IconButtonVariant::GhostMuted)
         .label("Session actions")
+        .help(crate::shortcuts::with_hint(
+            "Session actions",
+            crate::shortcuts::Command::SessionMenu,
+        ))
         .on_press(move |s: &mut App, tx: &mut Tx| {
             crate::actions::open_session_menu(s, &key, "session-actions".into(), tx)
         })

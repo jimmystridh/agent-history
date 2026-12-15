@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const SCENES: [&str; 21] = [
+const SCENES: [&str; 22] = [
     "projects",
     "recent",
     "recent-created",
@@ -19,6 +19,7 @@ const SCENES: [&str; 21] = [
     "antigravity",
     "palette",
     "settings",
+    "shortcuts",
     "archive",
     "find",
     "starred",

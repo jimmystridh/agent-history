@@ -8,6 +8,7 @@ use agent_history_lib::{
 use rune::{PopupAnchor, PopupItem, PopupMenu, TextEdit, Tx};
 
 use crate::catalog::SessionKey;
+use crate::shortcuts::{menu_hint, Command};
 use crate::state::{App, Dialog, Undo};
 use crate::workers::ActionOutcome;
 use agent_history_lib::Terminal;
@@ -32,6 +33,7 @@ fn session_menu(s: &App, key: &SessionKey) -> Option<PopupMenu> {
     let supports = |operation| s.history().supports(&meta, operation);
     let blocker = s.blocker(key);
     let change = |id: &str, label: &str| PopupItem::new(id, label).enabled(blocker.is_none());
+    let preferred = s.terminal();
     let mut menu = PopupMenu::new();
     if let Some(blocker) = blocker {
         menu = menu
@@ -58,7 +60,7 @@ fn session_menu(s: &App, key: &SessionKey) -> Option<PopupMenu> {
     }
     label_menu = label_menu.item(PopupItem::new("labels", "New label…"));
     menu = menu
-        .item(PopupItem::new("star", star))
+        .item(hinted(PopupItem::new("star", star), Command::Star))
         .submenu("Labels", label_menu)
         .separator();
     if supports(SessionOperation::Resume) {
@@ -66,45 +68,48 @@ fn session_menu(s: &App, key: &SessionKey) -> Option<PopupMenu> {
             .into_iter()
             .filter(|terminal| terminal.is_installed())
             .map(|terminal| {
-                PopupItem::new(
+                let item = PopupItem::new(
                     format!("resume:{}", terminal.setting()),
                     format!("Open in {}", terminal.label()),
-                )
+                );
+                if terminal == preferred {
+                    hinted(item, Command::Resume)
+                } else {
+                    item
+                }
             });
-        let resume = PopupMenu::new()
-            .items(terminals)
-            .separator()
-            .item(PopupItem::new("copy-resume", "Copy resume command"));
+        let resume = PopupMenu::new().items(terminals).separator().item(hinted(
+            PopupItem::new("copy-resume", "Copy resume command"),
+            Command::CopyResume,
+        ));
         menu = menu.submenu("Resume", resume);
         menu = menu.separator();
     }
     if supports(SessionOperation::Rename) {
-        menu = menu.item(change("rename", "Rename…"));
+        menu = menu.item(hinted(change("rename", "Rename…"), Command::Rename));
     }
     if supports(SessionOperation::Duplicate) {
         menu = menu.item(change("duplicate", "Duplicate"));
     }
     if supports(SessionOperation::Repath) {
-        menu = menu.item(change("repath", "Move to directory…"));
+        menu = menu.item(hinted(
+            change("repath", "Move to directory…"),
+            Command::Repath,
+        ));
     }
     if supports(SessionOperation::Transfer) {
-        let targets = Destination::offered_for(&meta)
-            .into_iter()
-            .map(|destination| {
-                PopupItem::new(
-                    format!("transfer:{}", destination.setting()),
-                    destination.label(),
-                )
-            });
-        menu = menu.submenu("Copy to", PopupMenu::new().items(targets));
+        menu = menu.submenu("Copy to", copy_to_menu(&meta));
     }
     if supports(SessionOperation::Archive) {
-        menu = menu.separator().item(change("archive", "Archive"));
-    }
-    if supports(SessionOperation::Unarchive) {
         menu = menu
             .separator()
-            .item(change("unarchive", "Restore from archive"));
+            .item(hinted(change("archive", "Archive"), Command::Archive));
+    }
+    if supports(SessionOperation::Unarchive) {
+        menu = menu.separator().item(hinted(
+            change("unarchive", "Restore from archive"),
+            Command::Archive,
+        ));
     }
     if s.semantic.is_on() {
         menu = menu
@@ -113,10 +118,52 @@ fn session_menu(s: &App, key: &SessionKey) -> Option<PopupMenu> {
     }
     menu = menu
         .separator()
-        .item(PopupItem::new("export", "Export as HTML"))
-        .item(PopupItem::new("reveal", "Show in Finder"))
+        .item(hinted(
+            PopupItem::new("export", "Export as HTML"),
+            Command::Export,
+        ))
+        .item(hinted(
+            PopupItem::new("reveal", "Show in Finder"),
+            Command::Reveal,
+        ))
         .item(PopupItem::new("copy-id", "Copy session ID"));
     Some(menu)
+}
+
+fn hinted(item: PopupItem, command: Command) -> PopupItem {
+    match menu_hint(command) {
+        Some(shortcut) => item.key_equivalent(shortcut),
+        None => item,
+    }
+}
+
+fn copy_to_menu(meta: &agent_history_lib::ConversationMeta) -> PopupMenu {
+    let targets = Destination::offered_for(meta)
+        .into_iter()
+        .map(|destination| {
+            PopupItem::new(
+                format!("transfer:{}", destination.setting()),
+                destination.label(),
+            )
+        });
+    PopupMenu::new().items(targets)
+}
+
+/// The Copy to choices on their own, as `T` opens them beside the row.
+pub fn open_copy_to_menu(s: &mut App, key: &SessionKey, anchor: PopupAnchor, tx: &mut Tx) {
+    if !s.supports(key, SessionOperation::Transfer) {
+        return;
+    }
+    let Some(entry) = s.catalog.get(key) else {
+        return;
+    };
+    let menu = copy_to_menu(&entry.meta);
+    let key = key.clone();
+    tx.popup_menu(menu, anchor, move |s: &mut App, picked, tx| {
+        if let Some(picked) = picked {
+            perform(s, &key, picked, tx);
+        }
+    });
 }
 
 #[cfg(test)]
@@ -395,13 +442,19 @@ pub fn press_archive_button(
     perform(s, key, action, tx);
 }
 
+/// Archives the selected Session, or restores it while the archive is
+/// showing.
 pub fn archive_selected(s: &mut App, tx: &mut Tx) {
     let Some(key) = s.selected.clone() else {
         return;
     };
-    if s.supports(&key, SessionOperation::Archive) {
-        s.select_neighbour(true);
-        perform(s, &key, "archive", tx);
+    let operation = if s.scope == SessionScope::Archive {
+        SessionOperation::Unarchive
+    } else {
+        SessionOperation::Archive
+    };
+    if s.supports(&key, operation) {
+        press_archive_button(s, &key, operation, tx);
     }
 }
 
@@ -447,7 +500,7 @@ pub fn submit_dialog(s: &mut App) {
                 outcome_of(outcome, &format!("Moved to {directory}"), "Couldn't move")
             });
         }
-        Dialog::Settings(_) => {}
+        Dialog::Settings(_) | Dialog::Shortcuts => {}
     }
 }
 
@@ -878,6 +931,110 @@ mod tests {
         let chosen = key.clone();
         rt.update(move |s, tx| perform(s, &chosen, "star", tx));
         assert_eq!(title(&rt).as_deref(), Some("Remove star"));
+    }
+
+    fn press(rt: &mut Runtime<App>, key: rune::Key, mods: rune::Mods) {
+        rt.key(rune::KeyEvent { key, mods });
+        rt.frame(1.0 / 60.0);
+    }
+
+    fn typed(rt: &mut Runtime<App>, text: &str) {
+        press(rt, rune::Key::Text(text.into()), rune::Mods::default());
+    }
+
+    fn cmd_backspace(rt: &mut Runtime<App>) {
+        let mods = rune::Mods {
+            cmd: true,
+            logo: true,
+            ..rune::Mods::default()
+        };
+        press(rt, rune::Key::Backspace, mods);
+    }
+
+    fn select(rt: &mut Runtime<App>, key: &SessionKey) {
+        let chosen = key.clone();
+        rt.update(move |s, _| s.select(chosen));
+    }
+
+    #[test]
+    fn a_archives_the_selected_session_and_u_brings_it_back() {
+        let mut rt = demo();
+        let key = key_titled(&rt, "Fix flaky webhook signature test");
+        select(&mut rt, &key);
+
+        typed(&mut rt, "a");
+        let archived = outcome(&mut rt);
+        assert!(archived.undo.is_some(), "archiving by key offers Undo too");
+        assert!(live(&rt, Harness::Codex).iter().all(|m| m.id != key.id));
+
+        typed(&mut rt, "u");
+        outcome(&mut rt);
+        assert!(
+            live(&rt, Harness::Codex).iter().any(|m| m.id == key.id),
+            "U undoes the archive"
+        );
+    }
+
+    #[test]
+    fn cmd_backspace_restores_while_the_archive_is_showing() {
+        let mut rt = demo();
+        let key = key_titled(&rt, "Fix flaky webhook signature test");
+        select(&mut rt, &key);
+        cmd_backspace(&mut rt);
+        outcome(&mut rt);
+
+        rt.update(|s, _| s.set_scope(SessionScope::Archive));
+        rt.update(|s, _| s.reload_catalog_now());
+        select(&mut rt, &key);
+        cmd_backspace(&mut rt);
+        let restored = outcome(&mut rt);
+        assert!(restored.title.starts_with("Restored"), "{}", restored.title);
+        assert!(live(&rt, Harness::Codex).iter().any(|m| m.id == key.id));
+    }
+
+    #[test]
+    fn session_keys_leave_text_fields_alone() {
+        let mut rt = demo();
+        let key = key_titled(&rt, "Fix flaky webhook signature test");
+        select(&mut rt, &key);
+        typed(&mut rt, "n");
+        assert!(
+            matches!(rt.state.dialog, Some(Dialog::Rename { .. })),
+            "N opens Rename"
+        );
+
+        cmd_backspace(&mut rt);
+        typed(&mut rt, "a");
+        std::thread::sleep(Duration::from_millis(200));
+        rt.update(|s, _| {
+            s.drain();
+        });
+        assert!(rt.state.toasts.is_empty(), "nothing was archived");
+        assert!(matches!(rt.state.dialog, Some(Dialog::Rename { .. })));
+        assert!(live(&rt, Harness::Codex).iter().any(|m| m.id == key.id));
+    }
+
+    #[test]
+    fn question_mark_opens_the_shortcut_sheet() {
+        let mut rt = demo();
+        typed(&mut rt, "?");
+        assert!(matches!(rt.state.dialog, Some(Dialog::Shortcuts)));
+    }
+
+    #[test]
+    fn menu_items_show_their_shortcuts() {
+        let rt = demo();
+        let key = key_titled(&rt, "Fix flaky webhook signature test");
+        let menu = session_menu(&rt.state, &key).expect("menu");
+        let hint = |id: &str| {
+            menu.find(id)
+                .and_then(|item| item.key_equivalent_shortcut())
+                .map(|shortcut| shortcut.to_string())
+        };
+        assert_eq!(hint("archive").as_deref(), Some("super+backspace"));
+        assert_eq!(hint("star").as_deref(), Some("super+d"));
+        assert_eq!(hint("rename").as_deref(), Some("n"));
+        assert_eq!(hint("copy-resume").as_deref(), Some("shift+super+c"));
     }
 
     #[test]

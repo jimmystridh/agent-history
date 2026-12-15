@@ -334,7 +334,72 @@ pub fn dialog(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
             "Move",
         ),
         Dialog::Settings(form) => settings_dialog(s, form, k, layer),
+        Dialog::Shortcuts => shortcuts_dialog(k, layer),
     }
+}
+
+fn key_cap(glyph: &str, k: &'static Kit) -> El {
+    text(glyph.to_string())
+        .font(k.ty.small_medium)
+        .color(k.c.text_base)
+        .fill(k.c.surface_hover)
+        .border(1.0, k.c.border_base)
+        .radius(4.0)
+        .px(6.0)
+        .py(1.0)
+}
+
+fn shortcut_row(description: &str, keys: Vec<El>, k: &'static Kit) -> El {
+    let mut caps = row().gap(4.0).center_y();
+    for (index, cap) in keys.into_iter().enumerate() {
+        if index > 0 {
+            caps = caps.child(text("or").font(k.ty.small).color(k.c.text_faint));
+        }
+        caps = caps.child(cap);
+    }
+    row()
+        .w_full()
+        .h(26.0)
+        .center_y()
+        .justify_between()
+        .child(
+            text(description.to_string())
+                .font(k.ty.ui)
+                .color(k.c.text_muted),
+        )
+        .child(caps)
+}
+
+fn shortcuts_dialog(k: &'static Kit, layer: &mut Vec<El>) {
+    let heading = |title: &str| {
+        text(title.to_string())
+            .font(k.ty.small_medium)
+            .color(k.c.text_faint)
+            .pt(6.0)
+    };
+    let mut body = col().w_full().px(24.0).pb(20.0).gap(2.0);
+    for (group, bindings) in crate::shortcuts::GROUPS {
+        body = body.child(heading(group));
+        for binding in *bindings {
+            let caps = binding
+                .keys
+                .iter()
+                .map(|keys| key_cap(&keys.glyph(), k))
+                .collect();
+            body = body.child(shortcut_row(binding.description, caps, k));
+        }
+    }
+    for (keys, description) in crate::shortcuts::NAVIGATION {
+        body = body.child(shortcut_row(description, vec![key_cap(keys, k)], k));
+    }
+    KitDialog::new("shortcuts", "Keyboard shortcuts")
+        .width(460.0)
+        .fit()
+        .open(true)
+        .description("Letter keys work when you're not typing in a field.")
+        .on_close(|s: &mut App| s.dialog = None)
+        .child(body)
+        .build(k, layer);
 }
 
 fn text_dialog(
@@ -472,6 +537,29 @@ fn settings_dialog(
         .gap(10.0)
         .child(section("Appearance"))
         .child(themes)
+        .child(section("Keyboard"))
+        .child(
+            row()
+                .w_full()
+                .gap(12.0)
+                .center_y()
+                .justify_between()
+                .child(
+                    text("Press ? to see every shortcut.")
+                        .font(k.ty.small)
+                        .color(k.c.text_muted),
+                )
+                .child(
+                    Button::new("Show shortcuts")
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(|s: &mut App| {
+                            s.commit_label_names();
+                            s.dialog = Some(Dialog::Shortcuts);
+                        })
+                        .build(k)
+                        .key("settings-shortcuts"),
+                ),
+        )
         .child(section("Resume in"))
         .child(terminals)
         .child(section("Harness commands"))

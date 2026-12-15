@@ -10,6 +10,7 @@ mod labeling;
 mod links;
 mod scenes;
 mod semantic;
+mod shortcuts;
 mod state;
 mod view;
 mod workers;
@@ -78,40 +79,15 @@ fn on_key(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
         s.sidebar.toggle();
         return true;
     }
-    if event.is_command('k') {
-        s.open_palette();
-        return true;
-    }
-    if event.is_command('f') {
-        s.open_find();
-        return true;
-    }
-    if event.is_command(',') {
-        s.open_settings();
-        return true;
-    }
-    if event.is_command('r') {
-        actions::resume_selected(s);
-        return true;
-    }
-    if event.mods.cmd && event.key == Key::Backspace {
-        actions::archive_selected(s, tx);
-        return true;
-    }
-    if event.is_command('d') {
-        actions::star_selected(s);
-        return true;
+    let command = shortcuts::command_for(event);
+    if let Some(command) = command.filter(|&command| shortcuts::works_anywhere(command)) {
+        return shortcuts::run(s, command, tx);
     }
     if tx.text_focused() || s.palette.is_some() || s.dialog.is_some() || s.label_picker.is_some() {
         return false;
     }
-    if matches!(&event.key, Key::Text(text) if text == "l") && !event.mods.cmd {
-        actions::label_selected(s);
-        return true;
-    }
-    if event.is_command('z') && s.toasts.iter().any(|toast| toast.undo.is_some()) {
-        actions::undo(s, None);
-        return true;
+    if let Some(command) = command {
+        return shortcuts::run(s, command, tx);
     }
     let forward = match &event.key {
         Key::Down => true,

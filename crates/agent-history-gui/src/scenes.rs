@@ -27,6 +27,10 @@ pub const SCENES: &[Scene] = &[
         semantic_demo(s);
         s.open_settings();
     }),
+    ("shortcuts", |s| {
+        open(s, "Retry billing client");
+        s.dialog = Some(crate::state::Dialog::Shortcuts);
+    }),
     ("archive", archive),
     ("find", find),
     ("starred", starred),

@@ -234,11 +234,10 @@ fn row_actions(s: &App, key: &SessionKey, entry: &Entry, k: &'static Kit) -> El 
     .control_size(ControlSize::Small)
     .variant(IconButtonVariant::GhostMuted)
     .label(if starred { "Remove star" } else { "Star" })
-    .help(if starred {
-        "Remove star (⌘D)"
-    } else {
-        "Star (⌘D)"
-    })
+    .help(crate::shortcuts::with_hint(
+        if starred { "Remove star" } else { "Star" },
+        crate::shortcuts::Command::Star,
+    ))
     .on_press(move |s: &mut App| s.toggle_star(&star_key))
     .build(k)
     .key("star")
@@ -285,8 +284,7 @@ fn archive_button(s: &App, key: &SessionKey, k: &'static Kit) -> Option<El> {
     let blocker = s.blocker(key);
     let help = match (blocker, operation) {
         (Some(blocker), _) => blocker.reason(&label.to_lowercase()),
-        (None, SessionOperation::Archive) => "Archive (⌘⌫)".to_string(),
-        (None, _) => label.to_string(),
+        (None, _) => crate::shortcuts::with_hint(label, crate::shortcuts::Command::Archive),
     };
     let action_key = key.clone();
     let built = k.disabled_dim_alpha(

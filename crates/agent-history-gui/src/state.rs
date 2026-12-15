@@ -146,6 +146,7 @@ pub enum Dialog {
     Rename { key: SessionKey, edit: TextEdit },
     Repath { key: SessionKey, edit: TextEdit },
     Settings(SettingsForm),
+    Shortcuts,
 }
 
 pub struct SettingsForm {

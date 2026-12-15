@@ -48,7 +48,10 @@ Decisions from the design interview that are not recorded as ADRs. Terms are def
 - **Archive and restore** happen at once from the hover button, the menu or ⌘⌫, and end in a toast with **Undo** (also ⌘Z while it shows) that reverses them.
 - **Transcript**: centred column (~760 px max). Each Tool call is one compact row (icon, verb, target), collapsed by default. A run of consecutive non-edit Tool calls between text Parts folds into a Step group summary ("Read 6 files · searched 3 times · ran 2 commands"). Edits are never folded and show diff stats, expanding into `DiffView`. Thinking collapses to a "Thought for …" row. Child Sessions render as their own row, expandable. A view setting toggles prose-only.
 - **Footer**: model and token usage when the Harness records it (`128.4k in · 12.1k out · 98k cached`).
-- **Keyboard**: ⌘K search, ⌘F find in Transcript, ⌘R resume, ⌘⌫ archive, ⌘D star/unstar, ⌘Z undo archive or restore, ⌘[ / ⌘] history, ↑/↓ and j/k in the sidebar.
+- **Keyboard**: one table (`shortcuts.rs`) drives the key handler, the hints beside menu items, tooltips and the `?` sheet.
+  - Mac chords: ⌘K search, ⌘F find in Transcript, ⌘, Settings, ⌘R resume, ⇧⌘C copy resume command, ⇧⌘R show in Finder, ⌘⌫ archive (restore while the archive shows), ⌘D star, ⌘Z undo archive or restore.
+  - Single letters, matching the TUI: A archive or restore, U undo, S or * star, L or # labels, R resume, C copy resume command, N rename, P move to directory, T copy to, E export, . all actions, / search, ⇧A archived or live, ? the sheet. ↑/↓ and j/k move in the sidebar.
+  - Only search, find and Settings work while typing in a field or with a dialog open; every other key leaves text fields alone, so ⌘⌫ in the rename field edits text.
 
 ## Live tail (no flicker)
 

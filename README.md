@@ -28,6 +28,7 @@ searching, and mutating supported sessions.
 - Per-harness badges and filtering
 - Stars on sessions of any harness, shared by the TUI, the CLI and the desktop app
 - Labels on sessions of any harness, shared the same way; the desktop app filters the list by them and `label:` narrows its search
+- Keyboard shortcuts in the desktop app for every common action, using the TUI's letters (A archive, U undo, S star, L labels, R resume, N rename…) plus Mac chords such as ⌘⌫ archive; press ? for the full list
 - Group sessions by working directory
 - Sort by created time, path, or last message time
 - Lazy first-message previews for quick startup on large histories
