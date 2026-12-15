@@ -875,24 +875,39 @@ impl App {
         }
     }
 
+    /// Sessions whose title or Project contains the query, led by any whose
+    /// id contains it when the query looks like a Session id.
     fn title_hits(&self, query: &PaletteQuery) -> Vec<PaletteHit> {
-        let needle = query.text.to_lowercase();
-        self.catalog
+        let needle = query.text.trim().to_lowercase();
+        let by_id = agent_history_lib::looks_like_session_id(&needle);
+        let id_match = |entry: &Entry| -> Option<(String, Vec<std::ops::Range<usize>>)> {
+            let at = by_id.then(|| entry.meta.id.to_lowercase().find(&needle))??;
+            let label = "Session id ";
+            let start = label.len() + at;
+            let matched = start..start + needle.len();
+            Some((format!("{label}{}", entry.meta.id), vec![matched]))
+        };
+        let mut hits: Vec<PaletteHit> = self
+            .catalog
             .entries()
             .filter(|entry| self.filter.is_none_or(|h| entry.meta.harness == h))
             .filter(|entry| query.keeps(&self.labels, entry))
-            .filter(|entry| {
-                needle.is_empty()
+            .filter_map(|entry| {
+                let snippet = id_match(entry);
+                let matches = needle.is_empty()
+                    || snippet.is_some()
                     || entry.title.to_lowercase().contains(&needle)
-                    || entry.project.name().to_lowercase().contains(&needle)
+                    || entry.project.name().to_lowercase().contains(&needle);
+                matches.then(|| PaletteHit {
+                    key: entry.key(),
+                    snippet,
+                    by_meaning: false,
+                })
             })
             .take(if needle.is_empty() { 12 } else { 50 })
-            .map(|entry| PaletteHit {
-                key: entry.key(),
-                snippet: None,
-                by_meaning: false,
-            })
-            .collect()
+            .collect();
+        hits.sort_by_key(|hit| hit.snippet.is_none());
+        hits
     }
 
     pub fn apply_search_results(&mut self, query: String, hits: Vec<SearchHit>) -> bool {

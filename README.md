@@ -205,6 +205,7 @@ ah show <session-id>
 # large history builds the index, with progress on stderr.
 ah search "database migration"
 ah search "migration" --project agent-history --label bug --limit 10
+ah search 0a7d2f6b          # a session id, or any piece of one
 
 # Also look in tool output (command results, file contents); slower
 ah search "connection refused" --tool-output

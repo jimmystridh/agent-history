@@ -187,9 +187,62 @@ impl SearchIndex {
         })
     }
 
+    /// Sessions whose id contains `query` when it is one id-like word, then
     /// Sessions containing every term of `query` (terms shorter than
     /// [`Self::MIN_TERM_CHARS`] are ignored), best matches first.
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
+        let mut hits = self.id_hits(query, limit)?;
+        for hit in self.text_hits(query, limit)? {
+            if hits.len() >= limit {
+                break;
+            }
+            if !hits
+                .iter()
+                .any(|known| known.harness == hit.harness && known.id == hit.id)
+            {
+                hits.push(hit);
+            }
+        }
+        Ok(hits)
+    }
+
+    /// Sessions whose id contains `query`, ignoring case, so a full id or any
+    /// piece of one pasted from a terminal or a log finds its Session.
+    fn id_hits(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
+        let fragment = query.trim();
+        if !looks_like_session_id(fragment) {
+            return Ok(Vec::new());
+        }
+        let conn = self.conn.lock().expect("search index");
+        let mut stmt = conn.prepare(
+            "SELECT harness, id FROM sessions
+             WHERE instr(lower(id), lower(?1)) > 0
+             ORDER BY lower(id) = lower(?1) DESC, id
+             LIMIT ?2",
+        )?;
+        let hits = stmt
+            .query_map(params![fragment, limit as i64], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?
+            .into_iter()
+            .filter_map(|(harness, id)| {
+                let snippet = format!("Session id {id}");
+                let start = snippet.to_lowercase().find(&fragment.to_lowercase())?;
+                let matched = start..start + fragment.len();
+                Some(SearchHit {
+                    harness: harness_from_name(&harness)?,
+                    matches: vec![matched],
+                    snippet,
+                    id,
+                    found_by: FoundBy::Words,
+                })
+            })
+            .collect();
+        Ok(hits)
+    }
+
+    fn text_hits(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
         let words: Vec<&str> = query
             .split_whitespace()
             .filter(|term| term.chars().count() >= Self::MIN_TERM_CHARS)
@@ -266,6 +319,16 @@ impl SearchIndex {
             .collect::<std::result::Result<_, _>>()?;
         Ok(stamps)
     }
+}
+
+/// One word of at least six letters, digits, `-` or `_`, with a digit in
+/// it: the shape of every Harness's Session ids, and rarely of prose.
+pub fn looks_like_session_id(text: &str) -> bool {
+    text.chars().count() >= 6
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        && text.chars().any(|c| c.is_ascii_digit())
 }
 
 fn delete(conn: &Connection, key: &str) -> Result<()> {
@@ -472,6 +535,33 @@ mod tests {
         assert!(!hit.matches.is_empty(), "{:?}", hit.snippet);
         let matched = &hit.snippet[hit.matches[0].clone()];
         assert_eq!(matched.to_lowercase(), "backoff");
+    }
+
+    #[test]
+    fn a_session_id_or_any_piece_of_one_finds_its_session() {
+        let (_temp, history, index) = fixture();
+        let sessions = history.list_sessions(None);
+        index.sync(&history, &sessions, |_| {}).expect("sync");
+        let id = "5f0c3a1e-8d2b-4c7a-9e11-0a7d2f6b4c01";
+
+        for query in [id, "5F0C3A1E", "9e11-0a7d2f6b", "  0a7d2f6b4c01 "] {
+            let hits = index.search(query, 10).expect("search");
+            let first = hits
+                .first()
+                .unwrap_or_else(|| panic!("nothing for {query:?}"));
+            assert_eq!(first.id, id, "{query:?} finds the session first");
+            let matched = &first.snippet[first.matches[0].clone()];
+            assert_eq!(matched.to_lowercase(), query.trim().to_lowercase());
+        }
+    }
+
+    #[test]
+    fn prose_is_not_mistaken_for_an_id() {
+        assert!(!looks_like_session_id("backoff"));
+        assert!(!looks_like_session_id("retry billing"));
+        assert!(!looks_like_session_id("a1b2"));
+        assert!(looks_like_session_id("ses_4f2a9c"));
+        assert!(looks_like_session_id("01a2b3c4"));
     }
 
     #[test]

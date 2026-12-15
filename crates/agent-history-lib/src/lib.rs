@@ -83,7 +83,9 @@ pub use preview::SessionPreview;
 pub use project::{Project, ProjectResolver};
 pub use reader::{short_path, sort_conversations_by_earliest, ChatReader, ConversationMeta};
 pub use resume::ResumeCommand;
-pub use search::{FoundBy, IndexProgress, SearchHit, SearchIndex, SyncStats};
+pub use search::{
+    looks_like_session_id, FoundBy, IndexProgress, SearchHit, SearchIndex, SyncStats,
+};
 pub use semantic::{SemanticSearch, SemanticStatus};
 pub use session::{SessionKind, SessionLocator, SessionScope};
 pub use settings::Settings;

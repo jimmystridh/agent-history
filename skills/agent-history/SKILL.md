@@ -17,8 +17,9 @@ stars, labels and search index.
 - **Use `-f json` when you will process output**; the default Markdown is for
   showing the user. `-H <harness>` (claude, codex, droid, opencode,
   antigravity) narrows any command.
-- Sessions are named by **full session id**, as printed by `ah list` and
-  `ah search`; prefixes are not accepted.
+- Commands name sessions by **full session id**, as printed by `ah list` and
+  `ah search`; prefixes are not accepted. To find the full id from a piece
+  of one (from a log, a branch name, a terminal title), `ah search <piece>`.
 - **Changes are real.** `rename`, `archive`, `duplicate`, `repath` and
   `transfer` change the harness's own storage. Confirm with the user first,
   and never act on a session that is running (the commands refuse sessions
@@ -34,6 +35,7 @@ ah list --starred --label bug --any      # filters; --archived includes archived
 ah search "flaky test retry"             # words, plus meaning when semantic search is on
 ah search -m "speed up the build"        # by meaning only
 ah search -o "ECONNREFUSED"              # also tool output (slower)
+ah search 0a7d2f6b                       # a session id, or any piece of one
 ah similar <id>                          # sessions about the same thing
 ah show <id>                             # the transcript as Markdown
 ah -f json show <id>                     # structured, for processing

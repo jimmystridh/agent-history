@@ -52,13 +52,18 @@ pub(crate) fn spawn_list_search_worker(
             matches.extend(meaning_matches(semantic.as_ref(), query.text()));
             matches
         });
-        let mut results: Vec<RowItem> = match matches {
-            Some(matches) => all_rows
+        let wanted_id = query.text().trim().to_lowercase();
+        let by_id = agent_history_lib::looks_like_session_id(&wanted_id);
+        let (mut results, rest): (Vec<RowItem>, Vec<RowItem>) = all_rows
+            .into_iter()
+            .partition(|row| by_id && row.id.to_lowercase().contains(&wanted_id));
+        results.extend(match matches {
+            Some(matches) => rest
                 .into_iter()
                 .filter(|row| matches.contains(&(row.harness, row.id.clone())))
                 .collect(),
-            None => scan(&source, &query, all_rows),
-        };
+            None => scan(&source, &query, rest),
+        });
         load_missing_last_message_times(&mut results, key);
         sort_rows_by(&mut results, key, desc);
         let _ = tx.send(WorkerResult {
@@ -179,6 +184,49 @@ mod tests {
             format!("{{\"type\":\"user\",\"uuid\":\"{id}-3\",\"timestamp\":\"2026-03-01T10:00:02Z\",\"message\":{{\"role\":\"user\",\"content\":[{{\"type\":\"tool_result\",\"tool_use_id\":\"t-{id}\",\"content\":\"{tool_output}\"}}]}}}}"),
         ];
         fs::write(dir.join(format!("{id}.jsonl")), lines.join("\n") + "\n").expect("write session");
+    }
+
+    #[test]
+    fn list_search_finds_a_session_by_a_piece_of_its_id() {
+        let home = TempDir::new().expect("create temp dir");
+        let roots = agent_history_lib::HistoryRoots::under_home(home.path());
+        let project = roots.claude_projects.join("-repo");
+        fs::create_dir_all(&project).expect("create project dir");
+        let wanted = "5f0c3a1e-8d2b-4c7a-9e11-0a7d2f6b4c01";
+        claude_session(&project, wanted, "fix the parser", "nothing");
+        claude_session(
+            &project,
+            "7a9e2b44-1111-4222-8333-944455556666",
+            "other",
+            "nothing",
+        );
+        let source = SessionSource::live(roots, None);
+        let rows = source.list_rows(SortKey::Created, true);
+        let search = |query: &str| -> Vec<String> {
+            spawn_list_search_worker(
+                1,
+                source.clone(),
+                CaseInsensitiveQuery::new(query),
+                None,
+                rows.clone(),
+                SortKey::Created,
+                true,
+            )
+            .recv_timeout(Duration::from_secs(10))
+            .expect("worker result")
+            .value
+            .into_iter()
+            .map(|row| row.id)
+            .collect()
+        };
+
+        assert_eq!(search("9E11-0A7D"), [wanted], "before the index exists");
+        let history = source.history();
+        SearchIndex::open_for(&history)
+            .expect("open index")
+            .sync(&history, &history.list_sessions(None), |_| {})
+            .expect("build index");
+        assert_eq!(search("9e11-0a7d"), [wanted], "and once it does");
     }
 
     #[test]

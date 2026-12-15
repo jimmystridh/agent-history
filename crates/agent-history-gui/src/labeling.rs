@@ -621,6 +621,27 @@ mod tests {
     }
 
     #[test]
+    fn search_finds_a_session_by_a_piece_of_its_id() {
+        let mut rt = demo();
+        let id = rt
+            .state
+            .catalog
+            .entries()
+            .find(|entry| entry.title.contains("Retry billing client"))
+            .map(|entry| entry.meta.id.clone())
+            .expect("demo session");
+        let fragment = id[id.len() - 12..].to_uppercase();
+        rt.update(move |s, _| {
+            s.open_palette();
+            s.palette.as_mut().unwrap().edit = TextEdit::new(fragment);
+            s.update_palette();
+        });
+        let palette = rt.state.palette.as_ref().unwrap();
+        let first = palette.hits.first().expect("a hit");
+        assert_eq!(first.key.id, id, "the session with that id comes first");
+    }
+
+    #[test]
     fn settings_rename_recolour_and_delete_labels_everywhere() {
         let mut rt = demo();
         label(&mut rt, "Retry billing client", &["bugs"]);

@@ -79,10 +79,12 @@ pub fn search(
     Ok(fuse(word_hits, meaning_hits, limit))
 }
 
-/// A query wrapped in double quotes asks for its exact words only.
+/// A query wrapped in double quotes asks for its exact words only, and so
+/// does a Session id: meaning has nothing to add to one.
 pub fn wants_exact_words(query: &str) -> bool {
     let query = query.trim();
-    query.len() >= 2 && query.starts_with('"') && query.ends_with('"')
+    let quoted = query.len() >= 2 && query.starts_with('"') && query.ends_with('"');
+    quoted || crate::search::looks_like_session_id(query)
 }
 
 pub fn fuse(words: Vec<SearchHit>, meaning: Vec<SemanticHit>, limit: usize) -> Vec<SearchHit> {
@@ -249,5 +251,6 @@ mod tests {
         assert!(wants_exact_words("\"file watcher\""));
         assert!(!wants_exact_words("file watcher"));
         assert!(!wants_exact_words("\""));
+        assert!(wants_exact_words("5f0c3a1e-8d2b"), "a session id");
     }
 }
