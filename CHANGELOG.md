@@ -8,6 +8,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Desktop app `Agent History.app` (crate `agent-history-gui`, built on Rune):
+  sidebar by Project or by date, Transcripts with Step groups and diffs,
+  live tail without flicker, ⌘K search, Settings, golden screenshot tests
+- Google Antigravity harness (IDE and `agy` CLI), with rename and archive
+- Claude desktop app sessions: Code-tab titles and read-only Cowork sessions;
+  copying into the app's Code tab through its `claude://resume` link
+- Codex rename, archive/unarchive, duplicate and repath, written into Codex's
+  storage with schema checks, writer-lock checks and backups (ADR 0003)
+- Structured Transcript model shared by every frontend (ADR 0001)
+- FTS5 trigram search index shared by the TUI, `ah` and the app (ADR 0004)
+- Opt-in local semantic search: `ah semantic`, `ah similar`, ⌘K meaning hits
+- Stars and Labels for sessions of any harness, in all three frontends
+- Droid sub-agents and mission workers shown as Child Sessions of their parent
+- `ah` commands: resume, export, star/unstar, label/unlabel/labels, semantic,
+  similar; `list --sort/--by-project/--project/--label/--starred`
+- Desktop keyboard shortcuts matching the TUI's letters, with a `?` sheet
 - Multi-harness support: unified history across Claude Code, OpenAI Codex CLI,
   Factory Droid (sessions + missions), and OpenCode (SQLite)
 - `Harness` enum and per-harness readers (`CodexReader`, `FactoryReader`,
