@@ -1,103 +1,124 @@
-# agent-history
+<p align="center">
+  <img src="docs/images/icon.png" width="128" height="128" alt="Agent History icon">
+</p>
 
-Browse local coding-agent session history from one terminal UI.
+<h1 align="center">Agent History</h1>
 
-`agent-history` gives you a unified, fast, keyboard-driven view over conversations
-created by Claude Code, OpenAI Codex CLI, Factory Droid, OpenCode and Google
-Antigravity. It reads
-your existing local session files and databases, normalizes them into one list,
-and lets you search, inspect, resume, archive, and export sessions without
-remembering where each harness stores its history.
+<p align="center">
+  Every coding-agent session on your machine, in one place.<br>
+  Claude Code · Codex · Factory Droid · OpenCode · Antigravity
+</p>
 
-The repository also includes `ah`, a scriptable CLI for listing, showing,
-searching, and mutating supported sessions.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/screenshot-dark.png">
+    <img src="docs/images/screenshot-light.png" alt="Agent History showing a Codex session with its labels, next to the session list grouped by project" width="100%">
+  </picture>
+</p>
 
-## Supported Sources
+Agent History reads the session history your coding agents already keep on
+disk and shows it as one list you can search, read, label and act on. You
+don't have to remember which tool you used or where it stores its history.
+
+It comes in three forms, all sharing the same stars, labels and search index:
+
+- **Agent History.app**, a native macOS app styled after the Claude Code and
+  Codex apps.
+- **`agent-history`**, a keyboard-driven terminal UI.
+- **`ah`**, a scriptable CLI with Markdown, JSON and TOON output, plus an
+  [agent skill](skills/agent-history/SKILL.md) so your agents can use it too.
+
+Everything stays local: no account, no server, no telemetry.
+
+## Supported sources
 
 | Harness | Source |
 | --- | --- |
 | Claude Code | `~/.claude/projects/**/<sessionId>.jsonl`; also the Claude desktop app's Cowork sessions and Code-tab titles from `~/Library/Application Support/Claude` (read-only) |
-| OpenAI Codex CLI | `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` |
+| OpenAI Codex | `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`, plus its state database for titles and archive state |
 | Factory Droid | `~/.factory/sessions/<encoded-path>/*.jsonl` and `~/.factory/missions/<uuid>/` |
 | OpenCode | `~/.local/share/opencode/opencode.db` |
 | Google Antigravity (IDE and `agy` CLI) | `~/.gemini/antigravity*/conversations/<id>.db`, titled by `~/.gemini/antigravity-cli/conversation_summaries.db` |
 
 ## Features
 
-- Unified session list across Claude Code, Codex, Droid, OpenCode and Antigravity
-- Per-harness badges and filtering
-- Stars on sessions of any harness, shared by the TUI, the CLI and the desktop app
-- Labels on sessions of any harness, shared the same way; the desktop app filters the list by them and `label:` narrows its search
-- Keyboard shortcuts in the desktop app for every common action, using the TUI's letters (A archive, U undo, S star, L labels, R resume, N rename…) plus Mac chords such as ⌘⌫ archive; press ? for the full list
-- Group sessions by working directory
-- Sort by created time, path, or last message time
-- Lazy first-message previews for quick startup on large histories
-- Background global search across transcripts
-- Optional semantic search: finds sessions by meaning, in Swedish and English, with a local model (a one-time 135 MB download, off until you turn it on; macOS on Apple silicon and Linux on glibc)
-- Conversation reader with Markdown-ish formatting and syntax-highlighted code fences
-- Tool-call display with collapsed/expanded modes
-- Session info, settings, and picker modals
-- HTML export with readable styling and collapsed tool results
-- Session mutations: duplicate and repath for Claude Code and Codex; rename, archive and restore for Claude Code, Codex and Antigravity
-- Transfer sessions into another file-backed harness format
-- Resume sessions in the original working directory
-- `ah` CLI with Markdown, JSON, and TOON output
+**Find anything**
 
-## Install From Source
+- One list across every harness, grouped by project or sorted by date
+  (created or last updated), filterable by harness
+- Full-text search over messages, thinking and tool calls (⌘K in the app),
+  with tool output on request
+- Paste a session id, or any piece of one, to jump straight to it
+- Optional semantic search that finds sessions by meaning, in English and
+  Swedish, with a local model (a one-time 135 MB download, off until you turn
+  it on; macOS on Apple silicon and Linux on glibc)
+- "Similar sessions" for any session
 
-Requirements:
+**Read comfortably**
 
-- Rust stable
-- A terminal with good Unicode and color support
+- Transcripts rendered like the agents' own apps: Markdown, highlighted code,
+  diffs for file edits, collapsible thinking and tool steps
+- Sub-agent and child sessions nested under their parent
+- Live tail of running sessions without flicker
+- Token usage and model in the footer
 
-Build everything:
+**Organise**
+
+- Stars and coloured labels on sessions of any harness; filter the list by
+  label, or type `label:` in search
+- Rename, archive and restore sessions for Claude Code, Codex and Antigravity,
+  with undo
+- Move a session to another directory (Claude Code and Codex)
+
+**Act**
+
+- Resume a session in its own agent, in a new Ghostty, iTerm or Terminal
+  window, or copy the resume command
+- Copy a session between Claude Code, the Claude desktop app's Code tab,
+  Codex and Droid
+- Export a session as a standalone HTML page
+- Keyboard shortcuts for every common action, using the TUI's letters (A
+  archive, U undo, S star, L labels, R resume…) plus Mac chords such as ⌘⌫ to
+  archive; press ? in the app for the full list
+
+## Install from source
+
+You need stable Rust.
+
+**Desktop app (macOS)**
 
 ```bash
-cargo build --release --workspace
+crates/agent-history-gui/bundle.sh
+cp -R "target/release/bundle/Agent History.app" /Applications/
 ```
 
-Run the TUI from source:
+**Terminal UI and CLI**
 
 ```bash
-cargo run --bin agent-history
+cargo install --path .                          # agent-history
+cargo install --path crates/agent-history-cli   # ah
 ```
 
-Install the TUI binary:
+## Quick start
+
+Open **Agent History** from Applications, or in a terminal:
 
 ```bash
-cargo install --path .
-agent-history
+agent-history          # the terminal UI
+ah list                # recent sessions as Markdown
+ah search "flaky test" # search everything
 ```
 
-Install the CLI:
+Try either app with generated demo data instead of your own history:
 
 ```bash
-cargo install --path crates/agent-history-cli
-ah list
-```
-
-## Quick Start
-
-Launch the browser:
-
-```bash
-agent-history
-```
-
-Use a custom Claude Code projects directory:
-
-```bash
-agent-history --projects-dir ~/.claude/projects
-```
-
-Try the included demo data:
-
-```bash
+cargo run --release -p agent-history-gui -- --demo
 cargo run --bin agent-history -- --demo
 ```
 
-The app auto-discovers the supported harness locations under your home
-directory. If no sessions exist yet, the list will simply be empty.
+Both apps find each harness's history under your home directory on their own.
+`agent-history --projects-dir <dir>` points the TUI at another Claude Code
+projects directory.
 
 ## TUI Keybindings
 
@@ -261,21 +282,22 @@ ah duplicate <session-id>
 ah repath <session-id> /path/to/project
 ```
 
-Transfer targets currently supported by `ah transfer` are `claude`, `codex`,
-and `droid`. OpenCode and Antigravity can be used as sources, but writing into
+Transfer targets currently supported by `ah transfer` are `claude`,
+`claude-desktop`, `codex` and `droid`. OpenCode and Antigravity can be used as sources, but writing into
 them is not supported because their history is stored in SQLite.
 
 Use `ah --help` or `ah <command> --help` for the full command surface.
 
 ## Architecture
 
-The project has three Rust crates:
+The workspace has four Rust crates:
 
 ```text
 .
 ├── src/                         # agent-history TUI binary
-├── crates/agent-history-lib/    # readers, unified session model, mutations
-└── crates/agent-history-cli/    # ah CLI binary
+├── crates/agent-history-lib/    # readers, unified session model, mutations, search
+├── crates/agent-history-cli/    # ah CLI binary
+└── crates/agent-history-gui/    # Agent History desktop app (Rune)
 ```
 
 The library crate owns the durable model:
