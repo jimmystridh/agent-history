@@ -182,6 +182,10 @@ impl SemanticIndex {
                 });
             }
             drop(sender);
+            // Owned here, so it closes when this closure returns, however it
+            // returns: a worker blocked on a full channel then gives up
+            // instead of keeping the scope from joining.
+            let receiver = receiver;
 
             let mut pending: Vec<(usize, Vec<String>, Vec<Vec<f32>>)> = Vec::new();
             let mut last_commit = Instant::now();
@@ -644,6 +648,56 @@ mod tests {
         assert!(matches!(result, Err(HistoryError::Cancelled)));
         let kept = index.stats().unwrap().sessions;
         assert!(kept >= 1 && kept < sessions.len(), "kept {kept}");
+    }
+
+    #[test]
+    fn cancelling_while_workers_wait_to_hand_over_transcripts_returns() {
+        struct SlowEmbedder(WordHashEmbedder);
+        impl Embedder for SlowEmbedder {
+            fn model_id(&self) -> &str {
+                self.0.model_id()
+            }
+            fn relevance_floor(&self) -> f32 {
+                self.0.relevance_floor()
+            }
+            fn embed_passages(&mut self, passages: &[String]) -> Result<Vec<Vec<f32>>> {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                self.0.embed_passages(passages)
+            }
+            fn embed_query(&mut self, query: &str) -> Result<Vec<f32>> {
+                self.0.embed_query(query)
+            }
+        }
+
+        let (home, history, index) = fixture();
+        let (finished, outcome) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _home = home;
+            // Far more Sessions than the hand-over channel holds, so the
+            // parsing workers fill it while the slow embedder works.
+            let sessions: Vec<ConversationMeta> =
+                std::iter::repeat_n(history.list_sessions(None), 20)
+                    .flatten()
+                    .collect();
+            let cancel = AtomicBool::new(false);
+            let result = index.sync(
+                &history,
+                &sessions,
+                &mut SlowEmbedder(WordHashEmbedder),
+                |progress| {
+                    if progress.done == 1 {
+                        cancel.store(true, Ordering::Relaxed);
+                    }
+                },
+                &cancel,
+            );
+            let _ = finished.send(matches!(result, Err(HistoryError::Cancelled)));
+        });
+
+        let cancelled = outcome
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("sync returns once cancelled");
+        assert!(cancelled);
     }
 
     #[test]
