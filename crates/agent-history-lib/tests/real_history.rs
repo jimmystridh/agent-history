@@ -43,7 +43,10 @@ fn codex_read_model_lists_named_live_and_archived_threads() {
         live.len(),
         archived.len()
     );
-    let first_archived = archived.first().expect("at least one archived thread");
+    let Some(first_archived) = archived.first() else {
+        eprintln!("skipped: no archived Codex threads on this machine");
+        return;
+    };
     let transcript = history
         .get_transcript_for(&first_archived.locator())
         .expect("archived transcript");
@@ -89,7 +92,7 @@ fn tailing_the_newest_claude_session_costs_only_new_bytes() {
     use agent_history_lib::TailChange;
     use std::time::{Duration, Instant};
     let history = AgentHistory::new();
-    let newest = history
+    let Some(newest) = history
         .list_sessions(Some(Harness::Claude))
         .into_iter()
         .max_by_key(|meta| {
@@ -97,7 +100,10 @@ fn tailing_the_newest_claude_session_costs_only_new_bytes() {
                 .and_then(|m| m.modified())
                 .ok()
         })
-        .expect("a claude session");
+    else {
+        eprintln!("skipped: no Claude Code sessions on this machine");
+        return;
+    };
     let started = Instant::now();
     let mut tail = history.tail(&newest.locator()).expect("tail");
     let opened = started.elapsed();
@@ -129,7 +135,10 @@ fn tailing_the_newest_claude_session_costs_only_new_bytes() {
 fn building_the_search_index_over_real_history() {
     use agent_history_lib::SearchIndex;
     use std::time::Instant;
-    let path = std::env::var("AH_INDEX_PATH").expect("AH_INDEX_PATH");
+    let Ok(path) = std::env::var("AH_INDEX_PATH") else {
+        eprintln!("skipped: set AH_INDEX_PATH to build an index over real history");
+        return;
+    };
     let history = AgentHistory::new();
     let sessions = history.list_sessions(None);
     let index = SearchIndex::open(std::path::Path::new(&path)).expect("open");
@@ -148,7 +157,7 @@ fn building_the_search_index_over_real_history() {
     let again = index.sync(&history, &sessions, |_| {}).expect("resync");
     let resynced = resync.elapsed();
     let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-    for query in ["fn verify_signature", "flaky", "datadoghq.eu", "tremendous"] {
+    for query in ["fn verify_signature", "flaky", "retry", "tremendous"] {
         let search = Instant::now();
         let hits = index.search(query, 20).expect("search");
         println!(
