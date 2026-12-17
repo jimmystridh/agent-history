@@ -266,6 +266,9 @@ mod tests {
             let event = events
                 .recv_timeout(Duration::from_secs(20))
                 .expect("worker event");
+            if let SemanticEvent::Failed(error) = &event {
+                panic!("worker failed: {error}");
+            }
             if wanted(&event) {
                 return event;
             }
@@ -310,6 +313,8 @@ mod tests {
             .unwrap()
             .is_empty());
 
+        // Windows can't delete a file that is still open.
+        drop((handles, embedder));
         worker.request(SemanticRequest::TurnOff);
         wait_for(&events, |e| *e == SemanticEvent::Off);
         assert!(worker.handles().is_none());

@@ -134,12 +134,15 @@ fn dirs_home() -> Option<std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::harness::Harness;
 
+    #[cfg(unix)]
     fn resume(dir: &Path) -> ResumeCommand {
         ResumeCommand::new(Harness::Claude, "claude", "abc", dir.to_str()).unwrap()
     }
 
+    #[cfg(unix)]
     fn quoted_dir() -> tempfile::TempDir {
         tempfile::Builder::new()
             .prefix("my \"proj\"")
@@ -147,6 +150,8 @@ mod tests {
             .unwrap()
     }
 
+    // Windows forbids `"` in folder names; these terminals are macOS-only.
+    #[cfg(unix)]
     #[test]
     fn applescript_commands_escape_quotes() {
         let dir = quoted_dir();
@@ -164,6 +169,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn ghostty_opens_a_new_instance_in_the_working_directory() {
         let dir = quoted_dir();

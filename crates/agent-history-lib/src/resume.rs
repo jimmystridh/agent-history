@@ -121,10 +121,13 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("dir");
         let resume =
             ResumeCommand::new(Harness::Codex, "codex", "id-1", dir.to_str()).expect("valid");
+        let quoted_dir = shlex::try_quote(dir.to_str().unwrap()).unwrap();
         assert_eq!(
             resume.shell_line(),
-            format!("cd '{}' && codex resume id-1", dir.display())
+            format!("cd {quoted_dir} && codex resume id-1")
         );
+        #[cfg(unix)]
+        assert!(quoted_dir.starts_with('\''), "{quoted_dir}");
     }
 
     #[test]
