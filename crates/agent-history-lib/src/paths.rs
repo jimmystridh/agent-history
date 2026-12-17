@@ -34,12 +34,14 @@ pub fn archive_root_dir(projects_dir: &Path) -> PathBuf {
     projects_dir.with_file_name("projects-archive")
 }
 
-/// Encode a filesystem path into Claude's project directory naming scheme.
-/// e.g., "/Users/js/code/project" -> "-Users-js-code-project"
-/// e.g., "/Users/js/code/visma.admin" -> "-Users-js-code-visma-admin"
-/// Claude replaces both '/' and '.' with '-'
+/// The name Claude Code gives a working directory's folder under
+/// `~/.claude/projects`: every character but an ASCII letter or digit becomes
+/// `-`, so `/Users/me/my_app` is `-Users-me-my-app` and `C:\work` is
+/// `C--work`.
 pub fn encode_path_to_dir_name(path: &str) -> String {
-    path.replace(['/', '.'], "-")
+    path.chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
 }
 
 /// Compute the relative path of a file within a projects directory.
@@ -70,11 +72,20 @@ mod tests {
             "-Users-js-code-project"
         );
         assert_eq!(
-            encode_path_to_dir_name("/Users/js/code/visma.admin"),
-            "-Users-js-code-visma-admin"
+            encode_path_to_dir_name("/Users/js/code/acme.admin"),
+            "-Users-js-code-acme-admin"
         );
         assert_eq!(encode_path_to_dir_name("/"), "-");
         assert_eq!(encode_path_to_dir_name("foo.bar/baz"), "foo-bar-baz");
+        assert_eq!(
+            encode_path_to_dir_name("/Users/me/My Repo/web_app@2"),
+            "-Users-me-My-Repo-web-app-2"
+        );
+        assert_eq!(
+            encode_path_to_dir_name(r"C:\Users\me\repo"),
+            "C--Users-me-repo",
+            "a Windows path stays one folder name, not an absolute path"
+        );
     }
 
     #[test]
