@@ -44,6 +44,10 @@ fn pick_thread(real: &Connection) -> (String, PathBuf) {
 #[test]
 #[ignore]
 fn every_mutation_works_against_the_real_codex_schema() {
+    if !real_codex().join("state_5.sqlite").exists() {
+        eprintln!("skipped: no Codex history on this machine");
+        return;
+    }
     let temp = tempfile::TempDir::new().expect("tempdir");
     let home = CodexHome::at(temp.path().join(".codex"));
     fs::create_dir_all(home.root()).expect("home");
