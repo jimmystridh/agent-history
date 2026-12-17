@@ -1,8 +1,12 @@
 [package]
 name = "agent-history-gui"
 version = "0.1.0"
-edition = "2021"
-description = "Desktop session browser for agent-history, built with Rune"
+description = "Agent History: a native desktop app for browsing local coding-agent sessions, built with Rune"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
 
 [[bin]]
 name = "agent-history-desktop"

@@ -3,11 +3,20 @@ members = ["crates/agent-history-lib", "crates/agent-history-cli", "crates/agent
 
 [workspace.package]
 edition = "2021"
+license = "MIT"
+repository = "https://github.com/jimmystridh/agent-history"
+keywords = ["claude-code", "codex", "coding-agents", "session-history", "tui"]
+categories = ["command-line-utilities", "development-tools"]
 
 [package]
 name = "agent-history"
 version = "0.1.0"
-edition = "2021"
+description = "Terminal UI for browsing local coding-agent session history (Claude Code, Codex, Droid, OpenCode, Antigravity)"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
 
 [[bin]]
 name = "agent-history"

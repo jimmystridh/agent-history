@@ -1,9 +1,12 @@
 [package]
 name = "agent-history-lib"
 version = "0.1.0"
-edition = "2021"
 description = "Library for reading and managing agent coding session history (Claude Code, Codex, Droid, OpenCode, Antigravity)"
-license = "MIT"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
 
 [features]
 fixtures = []

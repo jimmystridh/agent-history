@@ -1,9 +1,12 @@
 [package]
 name = "agent-history-cli"
 version = "0.1.0"
-edition = "2021"
-description = "CLI tool for managing agent coding session history"
-license = "MIT"
+description = "ah: list, search, read and manage local coding-agent sessions from the command line"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
 
 [[bin]]
 name = "ah"
