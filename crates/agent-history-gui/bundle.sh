@@ -12,7 +12,7 @@ if [[ "${1:-}" == "--target" ]]; then
   release_dir="$workspace_dir/target/$2/release"
 fi
 
-cargo build --release -p agent-history-gui --manifest-path "$workspace_dir/Cargo.toml" "${target_args[@]}"
+cargo build --release -p agent-history-gui --manifest-path "$workspace_dir/Cargo.toml" ${target_args[@]+"${target_args[@]}"}
 
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$crate_dir/Cargo.toml" | head -1)"
 app="$release_dir/bundle/Agent History.app"
