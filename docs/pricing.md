@@ -7,6 +7,9 @@ cost` label on that response. Generic bundled defaults use GitHub Copilot's
 per-token rates, in USD per million tokens, and display estimates in euros.
 Long-context prices are selected per recorded response when the transcript
 includes its prompt size.
+The bundled `codex-auto-review` model is priced at zero because the estimate
+assumes the user is signed in with a ChatGPT account; this rate can be overridden
+like any other model.
 
 The defaults were read from [GitHub Copilot models and pricing](https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing)
 on 18 December 2026. They are estimates of token charges; plan allowances,

@@ -4,7 +4,15 @@
     "to": "EUR",
     "rate": 0.9336
   },
+  "_comment_codex_auto_review": "Codex Auto Review is priced at zero because users are assumed to be signed in with a ChatGPT account.",
   "models": {
+    "Codex Auto Review": {
+      "aliases": ["codex-auto-review"],
+      "input_per_million": 0.0,
+      "cached_input_per_million": 0.0,
+      "cache_write_per_million": 0.0,
+      "output_per_million": 0.0
+    },
     "GPT-5.3-Codex": {
       "aliases": ["gpt-5.3-codex"],
       "input_per_million": 1.75,
