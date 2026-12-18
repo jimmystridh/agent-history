@@ -44,6 +44,7 @@ pub mod opencode;
 pub mod operations;
 pub mod paths;
 pub mod preview;
+pub mod pricing;
 pub mod project;
 pub mod reader;
 pub mod resume;
@@ -80,6 +81,9 @@ pub use paths::{
     archive_root_dir, compute_relative_path, config_dir, data_dir, encode_path_to_dir_name,
 };
 pub use preview::SessionPreview;
+pub use pricing::{
+    CostEstimate, CurrencyConversion, LongContextPricing, ModelPricing, PricingBook, PricingTable,
+};
 pub use project::{Project, ProjectResolver};
 pub use reader::{short_path, sort_conversations_by_earliest, ChatReader, ConversationMeta};
 pub use resume::ResumeCommand;
@@ -94,7 +98,7 @@ pub use tail::{TailChange, TranscriptTail};
 pub use terminal::Terminal;
 pub use transcript::{
     ChildRef, EditChange, FileEdit, Part, Role, TokenUsage, ToolCall, ToolKind, ToolStatus,
-    Transcript, Turn,
+    Transcript, Turn, UsageRecord,
 };
 pub use transfer::{
     copy_session, transfer_session, transfer_session_with_roots, Destination, TransferResult,

@@ -3,7 +3,9 @@
 //! expansion, so a live append rebuilds only the rows that changed and only
 //! new rows animate in.
 
-use agent_history_lib::{EditChange, FileEdit, Part, ToolCall, ToolKind, ToolStatus, Transcript};
+use agent_history_lib::{
+    EditChange, FileEdit, Harness, Part, PricingBook, ToolCall, ToolKind, ToolStatus, Transcript,
+};
 use rune::{
     col, el, icon, memo, row, text, Cursor, El, GrowthSpec, ScrollSpec, Spring, Transition,
 };
@@ -94,6 +96,14 @@ fn block_row(s: &App, i: usize, k: &'static Kit) -> El {
     let expanded = open.is_expanded(block);
     let found = s.current_find_match() == Some(block.key.as_str());
     let child_version = child_version(open, transcript, block);
+    let response_cost = open
+        .blocks
+        .get(i + 1)
+        .is_none_or(|next| next.turn != block.turn)
+        && transcript
+            .turns
+            .get(block.turn)
+            .is_some_and(|turn| !turn.usage_records.is_empty());
     let version = (
         block.revision,
         expanded,
@@ -101,6 +111,7 @@ fn block_row(s: &App, i: usize, k: &'static Kit) -> El {
         k.dark,
         child_version,
         open.toggled.len(),
+        response_cost,
     );
     memo(block.key.clone(), version, || {
         let ctx = Ctx {
@@ -109,6 +120,8 @@ fn block_row(s: &App, i: usize, k: &'static Kit) -> El {
             prefix: "",
             depth: 0,
             k,
+            pricing: &s.pricing,
+            harness: open.meta.harness,
             cwd: open.meta.path.as_deref(),
         };
         let content = ctx.block(block, expanded);
@@ -120,11 +133,15 @@ fn block_row(s: &App, i: usize, k: &'static Kit) -> El {
         } else {
             content
         };
+        let mut response = col().w_full().max_w(COLUMN_WIDTH).child(framed);
+        if response_cost {
+            response = response.child(ctx.response_cost(block.turn));
+        }
         row()
             .w_full()
             .justify_center()
             .px(28.0)
-            .child(col().w_full().max_w(COLUMN_WIDTH).child(framed))
+            .child(response)
             .transition(Transition::asymmetric(
                 Transition::opacity().combined(Transition::offset(0.0, 6.0)),
                 Transition::identity(),
@@ -155,6 +172,8 @@ struct Ctx<'a> {
     prefix: &'a str,
     depth: u8,
     k: &'static Kit,
+    pricing: &'a PricingBook,
+    harness: Harness,
     /// Paths under the Working directory are shown relative to it.
     cwd: Option<&'a str>,
 }
@@ -218,6 +237,35 @@ impl Ctx<'_> {
                 }
             }
         }
+    }
+
+    fn response_cost(&self, turn_index: usize) -> El {
+        let k = self.k;
+        let Some(turn) = self.transcript.turns.get(turn_index) else {
+            return el();
+        };
+        if turn.usage_records.is_empty() {
+            return el();
+        }
+        let estimate = self
+            .pricing
+            .estimate_records(self.harness, &turn.usage_records);
+        let (label, color) = match estimate {
+            Some(estimate) => (estimate.display(), k.c.text_faint),
+            None if !self
+                .pricing
+                .models_are_priced(self.harness, &turn.usage_records) =>
+            {
+                ("Unknown model & cost".into(), k.c.danger.fg)
+            }
+            None => ("Unknown cost".into(), k.c.danger.fg),
+        };
+        row()
+            .key(format!("response-cost/{}", turn.key))
+            .w_full()
+            .justify_end()
+            .pb(14.0)
+            .child(text(label).font(k.ty.small).color(color))
     }
 
     fn user(&self, block: &Block) -> El {
@@ -500,15 +548,34 @@ impl Ctx<'_> {
                     prefix: &prefix,
                     depth: self.depth + 1,
                     k,
+                    pricing: self.pricing,
+                    harness: self.harness,
                     cwd: self.cwd,
                 };
                 let child_blocks = blocks::blocks(child);
                 let rows: Vec<El> = child_blocks
                     .iter()
-                    .map(|child_block| {
+                    .enumerate()
+                    .map(|(index, child_block)| {
                         let expanded = ctx.is_open(&child_block.key, false);
-                        ctx.block(child_block, expanded)
-                            .key(format!("{prefix}{}", child_block.key))
+                        let content = ctx
+                            .block(child_block, expanded)
+                            .key(format!("{prefix}{}", child_block.key));
+                        let response_cost = child_blocks
+                            .get(index + 1)
+                            .is_none_or(|next| next.turn != child_block.turn)
+                            && child
+                                .turns
+                                .get(child_block.turn)
+                                .is_some_and(|turn| !turn.usage_records.is_empty());
+                        if response_cost {
+                            col()
+                                .w_full()
+                                .child(content)
+                                .child(ctx.response_cost(child_block.turn))
+                        } else {
+                            content
+                        }
                     })
                     .collect();
                 col().w_full().children(rows)

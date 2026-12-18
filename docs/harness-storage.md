@@ -103,6 +103,7 @@ Three apps share `.gemini/`: `antigravity` (the IDE's agent), `antigravity-cli` 
 | File | What |
 |---|---|
 | `~/.config/agent-history/config.json` | Settings shared by every frontend (Harness commands, terminal); TUI view state at top level, desktop view state under `"desktop"` |
+| `~/.config/agent-history/pricing.json`, `pricing.<harness>.json` | Optional generic and Harness-specific token-price overrides for the desktop Session cost estimate; see [`pricing.md`](pricing.md) |
 | `~/.local/share/agent-history/search.sqlite` | FTS5 trigram index (ADR 0004). Large on a big history: about 1 GB for ~10k sessions |
 | `~/.local/share/agent-history/semantic.sqlite`, `models/` | Semantic search (ADR 0006), present only once turned on |
 | `~/.local/share/agent-history/stars.json`, `labels.json` | Stars and Labels, keyed by Harness + Session id |

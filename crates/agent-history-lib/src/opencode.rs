@@ -196,15 +196,13 @@ impl OpenCodeReader {
                         .map(|s| s.to_string())
                 });
             let meta = TurnMeta {
-                model,
+                model: model.clone(),
                 timestamp_ms: mdata
                     .get("time")
                     .and_then(|t| t.get("created"))
                     .and_then(Value::as_i64),
             };
-            if let Some(usage) = mdata.get("tokens").map(message_usage) {
-                builder.add_usage(usage);
-            }
+            let usage = mdata.get("tokens").map(message_usage);
             for (part_id, part) in load_parts_for_message(&conn, mid) {
                 if let Some(part) = transcript_part(&part_id, &part) {
                     let part_role = match part {
@@ -213,6 +211,10 @@ impl OpenCodeReader {
                     };
                     builder.push(mid, part_role, meta.clone(), part);
                 }
+            }
+            if let Some(usage) = usage {
+                let context_tokens = usage.input + usage.cached + usage.cache_write;
+                builder.add_response_usage(model, usage, Some(context_tokens));
             }
         }
 
@@ -268,9 +270,10 @@ fn message_usage(tokens: &Value) -> TokenUsage {
     let field = |v: Option<&Value>| v.and_then(Value::as_u64).unwrap_or(0);
     let cache = tokens.get("cache");
     TokenUsage {
-        input: field(tokens.get("input")) + field(cache.and_then(|c| c.get("write"))),
+        input: field(tokens.get("input")),
         output: field(tokens.get("output")) + field(tokens.get("reasoning")),
         cached: field(cache.and_then(|c| c.get("read"))),
+        cache_write: field(cache.and_then(|c| c.get("write"))),
     }
 }
 
