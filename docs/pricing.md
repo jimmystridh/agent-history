@@ -7,6 +7,10 @@ cost` label on that response. Generic bundled defaults use GitHub Copilot's
 per-token rates, in USD per million tokens, and display estimates in euros.
 Long-context prices are selected per recorded response when the transcript
 includes its prompt size.
+Codex side chats inherit the parent's cumulative token counter. For forked
+rollouts, agent-history derives and removes that inherited baseline, then
+prices only the side chat's responses. If the baseline cannot be recovered,
+the footer total is omitted to avoid charging the parent's usage again.
 The bundled `codex-auto-review` model is priced at zero because the estimate
 assumes the user is signed in with a ChatGPT account; this rate can be overridden
 like any other model.

@@ -32,6 +32,8 @@ pub(crate) struct CodexParser {
     models_seen: BTreeSet<String>,
     usage: Option<TokenUsage>,
     usage_records: Vec<UsageRecord>,
+    forked_from_parent: bool,
+    inherited_usage: Option<TokenUsage>,
     line_no: usize,
 }
 
@@ -45,6 +47,8 @@ impl CodexParser {
             models_seen: BTreeSet::new(),
             usage: None,
             usage_records: Vec::new(),
+            forked_from_parent: false,
+            inherited_usage: None,
             line_no: 0,
         }
     }
@@ -98,17 +102,55 @@ impl CodexParser {
         } else {
             self.legacy
         };
-        if let Some(usage) = self.usage {
+        if let Some(total_usage) = self.usage {
+            let usage = if self.forked_from_parent {
+                self.inherited_usage
+                    .and_then(|inherited| subtract_usage(total_usage, inherited))
+            } else {
+                Some(total_usage)
+            };
+            let Some(usage) = usage else {
+                // A fork's cumulative counter includes its parent. Without a
+                // recoverable baseline, retaining it would double-count that
+                // usage in the side chat.
+                builder.set_usage_records(TokenUsage::default(), Vec::new());
+                return (self.header, builder.finish());
+            };
+
             let mut record_total = TokenUsage::default();
             for record in &self.usage_records {
                 record_total.add(record.usage);
             }
-            if self.usage_records.is_empty() || record_total != usage {
+
+            if self.forked_from_parent {
+                if record_total == usage {
+                    builder.set_usage_records(usage, self.usage_records);
+                } else {
+                    let model = (self.models_seen.len() == 1)
+                        .then(|| self.models_seen.iter().next().cloned())
+                        .flatten();
+                    builder.set_usage_records(
+                        usage,
+                        vec![UsageRecord {
+                            model,
+                            usage,
+                            context_tokens: None,
+                        }],
+                    );
+                }
+            } else if self.usage_records.is_empty() || record_total != usage {
                 builder.clear_response_usage();
                 let model = (self.models_seen.len() == 1)
-                    .then(|| self.models_seen.into_iter().next())
+                    .then(|| self.models_seen.iter().next().cloned())
                     .flatten();
-                builder.set_usage_for_model(model, usage, None);
+                builder.set_usage_records(
+                    usage,
+                    vec![UsageRecord {
+                        model,
+                        usage,
+                        context_tokens: None,
+                    }],
+                );
             } else {
                 builder.set_usage_records(usage, self.usage_records);
             }
@@ -127,6 +169,7 @@ impl CodexParser {
 
     fn read_session_meta(&mut self, payload: &Value) {
         let text = |key: &str| payload.get(key).and_then(Value::as_str).map(String::from);
+        self.forked_from_parent |= text("forked_from_id").is_some_and(|id| !id.is_empty());
         if self.header.id.is_none() {
             self.header.id = text("id");
         }
@@ -152,6 +195,7 @@ impl CodexParser {
         let Some(total) = info.get("total_token_usage") else {
             return;
         };
+        let first_total = self.usage.is_none();
         let includes_reasoning = info
             .get("last_usage_includes_reasoning")
             .and_then(Value::as_bool)
@@ -166,6 +210,9 @@ impl CodexParser {
             return;
         };
         let usage = codex_usage(last, includes_reasoning);
+        if first_total && self.forked_from_parent {
+            self.inherited_usage = subtract_usage(total_usage, usage);
+        }
         if !usage.is_empty() {
             let record = UsageRecord {
                 model: self.model.clone(),
@@ -652,6 +699,15 @@ fn codex_usage(value: &Value, includes_reasoning: bool) -> TokenUsage {
         cached,
         cache_write,
     }
+}
+
+fn subtract_usage(total: TokenUsage, inherited: TokenUsage) -> Option<TokenUsage> {
+    Some(TokenUsage {
+        input: total.input.checked_sub(inherited.input)?,
+        output: total.output.checked_sub(inherited.output)?,
+        cached: total.cached.checked_sub(inherited.cached)?,
+        cache_write: total.cache_write.checked_sub(inherited.cache_write)?,
+    })
 }
 
 #[cfg(test)]
