@@ -11,6 +11,11 @@ on:
 permissions:
   contents: write
 
+# ort-sys links ONNX Runtime from this folder, so it has to be cached together
+# with the compiled dependencies that point at it.
+env:
+  ORT_CACHE_DIR: ${{ github.workspace }}/.ort-cache
+
 jobs:
   build:
     name: Build (${{ matrix.target }})
@@ -64,7 +69,8 @@ jobs:
       - name: Cache dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: ${{ matrix.target }}
+          key: build-${{ matrix.target }}
+          cache-directories: ${{ env.ORT_CACHE_DIR }}
 
       - name: Install Cross
         if: matrix.use_cross == true
@@ -155,6 +161,9 @@ jobs:
 
       - name: Cache dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: desktop
+          cache-directories: ${{ env.ORT_CACHE_DIR }}
 
       - name: Run Clippy
         run: cargo clippy -p agent-history-gui --all-targets -- -D warnings
