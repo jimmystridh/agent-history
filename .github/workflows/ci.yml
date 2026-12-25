@@ -61,6 +61,11 @@ jobs:
           targets: ${{ matrix.target }}
           components: clippy
 
+      - name: Cache dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.target }}
+
       - name: Install Cross
         if: matrix.use_cross == true
         run: cargo install cross --git https://github.com/cross-rs/cross --locked
@@ -147,6 +152,9 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+
+      - name: Cache dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Run Clippy
         run: cargo clippy -p agent-history-gui --all-targets -- -D warnings
