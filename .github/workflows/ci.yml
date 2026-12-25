@@ -71,6 +71,7 @@ jobs:
         with:
           key: build-${{ matrix.target }}
           cache-directories: ${{ env.ORT_CACHE_DIR }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install Cross
         if: matrix.use_cross == true
@@ -164,6 +165,7 @@ jobs:
         with:
           key: desktop
           cache-directories: ${{ env.ORT_CACHE_DIR }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Run Clippy
         run: cargo clippy -p agent-history-gui --all-targets -- -D warnings
