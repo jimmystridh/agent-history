@@ -56,6 +56,13 @@ pub enum SortOrder {
     Created,
 }
 
+/// A selected Session, before its file is read for what lists show about it.
+pub struct Picked {
+    pub meta: ConversationMeta,
+    pub archived: bool,
+    pub project: Project,
+}
+
 /// A selected Session with what lists and search results show about it.
 pub struct Listed {
     pub meta: ConversationMeta,
@@ -66,10 +73,7 @@ pub struct Listed {
 
 impl Listed {
     pub fn activity_ms(&self) -> Option<i64> {
-        self.preview
-            .last_activity_ms
-            .or(self.meta.updated_at)
-            .or(self.meta.created_at)
+        activity_ms(&self.meta, &self.preview)
     }
 
     fn time(&self, order: SortOrder) -> Option<i64> {
@@ -80,13 +84,20 @@ impl Listed {
     }
 }
 
+pub fn activity_ms(meta: &ConversationMeta, preview: &SessionPreview) -> Option<i64> {
+    preview
+        .last_activity_ms
+        .or(meta.updated_at)
+        .or(meta.created_at)
+}
+
 /// The Top-level Sessions of `harness` (or every Harness) that `selection`
 /// picks, in no particular order.
-pub fn select(
+pub fn pick(
     history: &AgentHistory,
     harness: Option<Harness>,
     selection: &Selection,
-) -> Vec<Listed> {
+) -> Vec<Picked> {
     let stars = history.stars().read();
     let labels = history.labels().read();
     let wanted: Vec<String> = selection
@@ -113,26 +124,40 @@ pub fn select(
                 .map(|meta| (meta, true)),
         );
     }
-    let picked: Vec<(ConversationMeta, bool, Project)> = sessions
+    sessions
         .into_iter()
         .filter(|(meta, _)| !selection.starred || stars.contains(&(meta.harness, meta.id.clone())))
         .filter(|(meta, _)| has_labels(&labels, meta, &wanted, selection.any))
         .map(|(meta, archived)| {
             let project = resolver.resolve(meta.path.as_deref());
-            (meta, archived, project)
+            Picked {
+                meta,
+                archived,
+                project,
+            }
         })
-        .filter(|(_, _, found)| project.as_ref().is_none_or(|wanted| wanted.matches(found)))
-        .collect();
-    let metas: Vec<&ConversationMeta> = picked.iter().map(|(meta, _, _)| meta).collect();
+        .filter(|picked| {
+            project
+                .as_ref()
+                .is_none_or(|wanted| wanted.matches(&picked.project))
+        })
+        .collect()
+}
+
+/// The Sessions [`pick`] finds, each with its preview, which reads the start
+/// and end of every one of their files.
+fn select(history: &AgentHistory, harness: Option<Harness>, selection: &Selection) -> Vec<Listed> {
+    let picked = pick(history, harness, selection);
+    let metas: Vec<&ConversationMeta> = picked.iter().map(|picked| &picked.meta).collect();
     let previews = history.previews(&metas);
     picked
         .into_iter()
         .zip(previews)
-        .map(|((meta, archived, project), preview)| Listed {
-            meta,
-            archived,
+        .map(|(picked, preview)| Listed {
+            meta: picked.meta,
+            archived: picked.archived,
             preview,
-            project,
+            project: picked.project,
         })
         .collect()
 }

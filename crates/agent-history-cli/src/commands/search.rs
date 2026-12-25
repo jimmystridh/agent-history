@@ -3,13 +3,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use agent_history_lib::semantic::{self, Meaning, SearchMode};
 use agent_history_lib::{
-    tool_output, AgentHistory, FoundBy, Harness, IndexProgress, SearchHit, SearchIndex,
-    SemanticSearch,
+    tool_output, AgentHistory, ConversationMeta, FoundBy, Harness, IndexProgress, SearchHit,
+    SearchIndex, SemanticSearch,
 };
 use anyhow::{bail, Result};
 use clap::Args;
 
-use super::list::{select, Listed, Selection};
+use super::list::{activity_ms, pick, Picked, Selection};
 use crate::models::{MatchSource, SearchOutput, SearchResultItem};
 
 /// How far a search has come, for a progress line.
@@ -83,11 +83,8 @@ pub fn execute(
             SearchIndex::MIN_TERM_CHARS
         );
     }
-    let selected = select(history, harness, &args.selection);
-    let by_key: HashMap<(Harness, &str), &Listed> = selected
-        .iter()
-        .map(|listed| ((listed.meta.harness, listed.meta.id.as_str()), listed))
-        .collect();
+    let selected = pick(history, harness, &args.selection);
+    let by_key = by_key(&selected);
 
     let mut everything = history.list_sessions(None);
     everything.extend(history.list_archived_sessions(None));
@@ -123,27 +120,34 @@ pub fn execute(
                 }),
         );
     }
-    if args.tool_output {
-        let found: HashSet<(Harness, String)> = hits
+    let output = if args.tool_output {
+        let found: HashSet<(Harness, &str)> = hits
             .iter()
-            .map(|(hit, _)| (hit.harness, hit.id.clone()))
+            .map(|(hit, _)| (hit.harness, hit.id.as_str()))
             .collect();
-        let mut rest: Vec<&Listed> = selected
+        let rest: Vec<&ConversationMeta> = selected
             .iter()
-            .filter(|listed| !found.contains(&(listed.meta.harness, listed.meta.id.clone())))
+            .map(|picked| &picked.meta)
+            .filter(|meta| !found.contains(&(meta.harness, meta.id.as_str())))
             .collect();
-        rest.sort_by_key(|listed| std::cmp::Reverse(listed.activity_ms()));
-        hits.extend(
-            scan_tool_output(history, &rest, query, progress)
-                .into_iter()
-                .map(|hit| (hit, MatchSource::ToolOutput)),
-        );
+        scan_tool_output(history, &rest, query, progress)
+    } else {
+        Vec::new()
+    };
+
+    let total = hits.len() + output.len();
+    let mut shown = results(history, hits.into_iter().take(args.limit), &by_key);
+    if shown.len() < args.limit && !output.is_empty() {
+        let matches = output.into_iter().map(|hit| (hit, MatchSource::ToolOutput));
+        let mut extra = results(history, matches, &by_key);
+        extra.sort_by_key(|item| std::cmp::Reverse(item.updated_at));
+        shown.extend(extra.into_iter().take(args.limit - shown.len()));
     }
 
     Ok(SearchOutput {
         query: query.to_string(),
-        total: hits.len(),
-        results: results(hits, &by_key, args.limit),
+        total,
+        results: shown,
         hint: semantic_hint(semantic, mode),
     })
 }
@@ -164,11 +168,8 @@ pub fn similar(
     let mut everything = history.list_sessions(None);
     everything.extend(history.list_archived_sessions(None));
     let index = sync_semantic(history, semantic, &everything, progress)?;
-    let selected = select(history, harness, &Selection::default());
-    let by_key: HashMap<(Harness, &str), &Listed> = selected
-        .iter()
-        .map(|listed| ((listed.meta.harness, listed.meta.id.as_str()), listed))
-        .collect();
+    let selected = pick(history, harness, &Selection::default());
+    let by_key = by_key(&selected);
     let hits: Vec<(SearchHit, MatchSource)> =
         semantic::hybrid::meaning_hits(index.similar(meta.harness, &meta.id, INDEX_HITS)?)
             .into_iter()
@@ -178,7 +179,7 @@ pub fn similar(
     Ok(SearchOutput {
         query: format!("similar to {}", super::session_title(history, &meta)),
         total: hits.len(),
-        results: results(hits, &by_key, limit),
+        results: results(history, hits.into_iter().take(limit), &by_key),
         hint: None,
     })
 }
@@ -204,31 +205,45 @@ pub fn sync_semantic(
     Ok(index)
 }
 
+fn by_key(selected: &[Picked]) -> HashMap<(Harness, &str), &Picked> {
+    selected
+        .iter()
+        .map(|picked| ((picked.meta.harness, picked.meta.id.as_str()), picked))
+        .collect()
+}
+
+/// Only read previews for hits that need a title or a last activity time.
 fn results(
-    hits: Vec<(SearchHit, MatchSource)>,
-    by_key: &HashMap<(Harness, &str), &Listed>,
-    limit: usize,
+    history: &AgentHistory,
+    hits: impl Iterator<Item = (SearchHit, MatchSource)>,
+    by_key: &HashMap<(Harness, &str), &Picked>,
 ) -> Vec<SearchResultItem> {
-    hits.into_iter()
-        .take(limit)
+    let shown: Vec<_> = hits
         .map(|(hit, source)| {
-            let listed = by_key[&(hit.harness, hit.id.as_str())];
-            SearchResultItem {
-                id: hit.id,
-                harness: hit.harness,
-                title: super::title_of(&listed.meta, &listed.preview),
-                path: listed.meta.path.clone(),
-                project: listed.project.name(),
-                updated_at: listed.activity_ms(),
-                archived: listed.archived,
-                source,
-                snippet: hit.snippet,
-                matches: hit
-                    .matches
-                    .into_iter()
-                    .map(|range| [range.start, range.end])
-                    .collect(),
-            }
+            let picked = by_key[&(hit.harness, hit.id.as_str())];
+            (hit, source, picked)
+        })
+        .collect();
+    let metas: Vec<_> = shown.iter().map(|(_, _, picked)| &picked.meta).collect();
+    let previews = history.previews(&metas);
+    shown
+        .into_iter()
+        .zip(previews)
+        .map(|((hit, source, picked), preview)| SearchResultItem {
+            id: hit.id,
+            harness: hit.harness,
+            title: super::title_of(&picked.meta, &preview),
+            path: picked.meta.path.clone(),
+            project: picked.project.name(),
+            updated_at: activity_ms(&picked.meta, &preview),
+            archived: picked.archived,
+            source,
+            snippet: hit.snippet,
+            matches: hit
+                .matches
+                .into_iter()
+                .map(|range| [range.start, range.end])
+                .collect(),
         })
         .collect()
 }
@@ -257,7 +272,7 @@ impl From<FoundBy> for MatchSource {
 /// read on every core.
 fn scan_tool_output(
     history: &AgentHistory,
-    sessions: &[&Listed],
+    sessions: &[&ConversationMeta],
     query: &str,
     progress: &(dyn Fn(Progress) + Sync),
 ) -> Vec<SearchHit> {
@@ -273,11 +288,11 @@ fn scan_tool_output(
                 scope.spawn(move || {
                     chunk
                         .iter()
-                        .filter_map(|listed| {
-                            let transcript = history.get_transcript_for(&listed.meta.locator());
+                        .filter_map(|meta| {
+                            let transcript = history.get_transcript_for(&meta.locator());
                             let done = done.fetch_add(1, Ordering::Relaxed) + 1;
                             progress(Progress::ScanningToolOutput { done, total });
-                            tool_output::hit(&listed.meta, &transcript.ok()?, query)
+                            tool_output::hit(meta, &transcript.ok()?, query)
                         })
                         .collect::<Vec<_>>()
                 })
@@ -422,6 +437,32 @@ mod tests {
 
         let short = search("ab");
         assert!(execute(&history, &off(&history), None, &short, &|_| {}).is_err());
+    }
+
+    #[test]
+    fn tool_output_is_ordered_by_activity_before_limiting() {
+        let home = tempfile::tempdir().unwrap();
+        let roots = agent_history_lib::HistoryRoots::under_home(home.path());
+        let project = roots.claude_projects.join("-work");
+        std::fs::create_dir_all(&project).unwrap();
+        for (id, day) in [("older", "01"), ("newer", "02")] {
+            let lines = format!(
+                r#"{{"type":"user","uuid":"u","message":{{"role":"user","content":"start {id}"}}}}
+{{"type":"assistant","uuid":"a","message":{{"role":"assistant","content":[{{"type":"tool_use","id":"t","name":"Bash","input":{{"command":"make"}}}}]}}}}
+{{"type":"user","uuid":"r","timestamp":"2026-01-{day}T01:00:00Z","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"t","content":"finished"}}]}}}}"#
+            );
+            std::fs::write(project.join(format!("{id}.jsonl")), lines).unwrap();
+        }
+        let history = AgentHistory::with_roots(roots);
+        let mut args = search("finished");
+        args.tool_output = true;
+        args.limit = 1;
+        let found = execute(&history, &off(&history), None, &args, &|_| {}).unwrap();
+        assert_eq!(found.total, 2);
+        assert_eq!(found.results.len(), 1);
+        assert_eq!(found.results[0].id, "newer");
+        assert_eq!(found.results[0].title, "start newer");
+        assert_eq!(found.results[0].source, MatchSource::ToolOutput);
     }
 
     #[test]
