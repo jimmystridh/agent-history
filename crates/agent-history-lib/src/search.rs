@@ -158,15 +158,19 @@ impl SearchIndex {
                 delete(&tx, key)?;
             }
             for (done, (key, meta, stamp, body)) in receiver.into_iter().enumerate() {
-                delete(&tx, key)?;
-                tx.execute(
-                    "INSERT INTO sessions (key, harness, id, stamp) VALUES (?1, ?2, ?3, ?4)",
-                    params![key, harness_name(meta.harness), meta.id, stamp],
-                )?;
-                tx.execute(
-                    "INSERT INTO session_text (rowid, body) VALUES (?1, ?2)",
-                    params![tx.last_insert_rowid(), body],
-                )?;
+                let reused =
+                    known.contains_key(key) && refresh_if_unchanged(&tx, key, stamp, &body)?;
+                if !reused {
+                    delete(&tx, key)?;
+                    tx.execute(
+                        "INSERT INTO sessions (key, harness, id, stamp) VALUES (?1, ?2, ?3, ?4)",
+                        params![key, harness_name(meta.harness), meta.id, stamp],
+                    )?;
+                    tx.execute(
+                        "INSERT INTO session_text (rowid, body) VALUES (?1, ?2)",
+                        params![tx.last_insert_rowid(), body],
+                    )?;
+                }
                 if (done + 1) % 200 == 0 {
                     tx.commit()?;
                     tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -329,6 +333,17 @@ pub fn looks_like_session_id(text: &str) -> bool {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
         && text.chars().any(|c| c.is_ascii_digit())
+}
+
+/// Tool output and text past the size limit can change a Session without
+/// changing its indexed text. Compare in SQLite to avoid copying it back.
+fn refresh_if_unchanged(conn: &Connection, key: &str, stamp: &str, body: &str) -> Result<bool> {
+    let updated = conn.execute(
+        "UPDATE sessions SET stamp = ?2
+         WHERE key = ?1 AND (SELECT body FROM session_text WHERE rowid = sessions.doc) = ?3",
+        params![key, stamp, body],
+    )?;
+    Ok(updated == 1)
 }
 
 fn delete(conn: &Connection, key: &str) -> Result<()> {
@@ -593,6 +608,51 @@ mod tests {
         assert_eq!(stats.removed, 1);
         assert!(indexed_stamp(&index, removed.harness, &removed.id).is_none());
         assert_eq!(index.len().expect("len"), sessions.len());
+    }
+
+    #[test]
+    fn a_change_that_adds_no_text_keeps_the_indexed_row() {
+        let temp = tempfile::TempDir::new().expect("tempdir");
+        let roots = crate::unified::HistoryRoots::under_home(temp.path());
+        let project = roots.claude_projects.join("-work");
+        fs::create_dir_all(&project).expect("project");
+        let file = project.join("s.jsonl");
+        let index = SearchIndex::open(&temp.path().join("search.sqlite")).expect("index");
+        let history = AgentHistory::with_roots(roots);
+        let mut lines = String::new();
+        let mut append_and_sync = |line: &str| {
+            lines.push_str(line);
+            lines.push('\n');
+            fs::write(&file, &lines).expect("write");
+            let stats = index
+                .sync(&history, &history.list_sessions(None), |_| {})
+                .expect("sync");
+            assert_eq!(stats.indexed, 1);
+            let conn = index.conn.lock().expect("search index");
+            conn.query_row("SELECT total_changes(), stamp FROM sessions", [], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })
+            .expect("row")
+        };
+        append_and_sync(
+            r#"{"type":"user","uuid":"u1","message":{"role":"user","content":"start here"}}"#,
+        );
+        let call = append_and_sync(
+            r#"{"type":"assistant","uuid":"a1","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"cargo test"}}]}}"#,
+        );
+        let output = append_and_sync(
+            r#"{"type":"user","uuid":"r1","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"all green"}]}}"#,
+        );
+        assert_eq!(output.0 - call.0, 1, "only the stamp is written");
+        assert_ne!(output.1, call.1, "the new stamp is recorded");
+
+        append_and_sync(
+            r#"{"type":"user","uuid":"u2","message":{"role":"user","content":"now deploy it"}}"#,
+        );
+
+        assert_eq!(index.len().expect("len"), 1);
+        assert_eq!(index.search("deploy", 5).expect("search").len(), 1);
+        assert_eq!(index.search("start here", 5).expect("search").len(), 1);
     }
 
     #[test]
