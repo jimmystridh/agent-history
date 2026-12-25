@@ -64,6 +64,20 @@ struct VectorRow {
     scale: f32,
 }
 
+/// A vector as the index stores it: int8 values and their scale.
+#[derive(Debug, Clone, PartialEq)]
+struct StoredVector {
+    scale: f64,
+    values: Vec<u8>,
+}
+
+/// A Session's Passages with their vectors, waiting to be written.
+struct Embedded {
+    /// Position in the list of stale Sessions.
+    at: usize,
+    passages: Vec<(String, StoredVector)>,
+}
+
 impl SemanticIndex {
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(parent) = path.parent() {
@@ -104,9 +118,10 @@ impl SemanticIndex {
     }
 
     /// Embeds new and changed Sessions and drops ones that no longer exist,
-    /// newest first. Returns `None` without doing anything when another
-    /// frontend is already syncing. Stops between Sessions once `cancel` is
-    /// set, keeping what it finished.
+    /// newest first. A changed Session keeps the vectors of the Passages it
+    /// already had, so an append costs only the new ones. Returns `None`
+    /// without doing anything when another frontend is already syncing. Stops
+    /// between Sessions once `cancel` is set, keeping what it finished.
     pub fn sync(
         &self,
         history: &AgentHistory,
@@ -187,15 +202,16 @@ impl SemanticIndex {
             // instead of keeping the scope from joining.
             let receiver = receiver;
 
-            let mut pending: Vec<(usize, Vec<String>, Vec<Vec<f32>>)> = Vec::new();
+            let mut pending: Vec<Embedded> = Vec::new();
             let mut last_commit = Instant::now();
             let mut done = 0;
             for (at, texts) in receiver.iter() {
                 if cancel.load(Ordering::Relaxed) {
                     break;
                 }
-                let vectors = embedder.embed_passages(&texts)?;
-                pending.push((at, texts, vectors));
+                let (key, ..) = stale[at];
+                let passages = self.embed_new_passages(key, texts, embedder)?;
+                pending.push(Embedded { at, passages });
                 done += 1;
                 if last_commit.elapsed() >= COMMIT_EVERY {
                     self.write(&stale, pending.drain(..))?;
@@ -361,15 +377,65 @@ impl SemanticIndex {
         Ok(hits)
     }
 
+    /// Pairs each of a Session's Passages with its vector, running the model
+    /// only on text the index doesn't already hold for that Session.
+    fn embed_new_passages(
+        &self,
+        key: &str,
+        texts: Vec<String>,
+        embedder: &mut dyn Embedder,
+    ) -> Result<Vec<(String, StoredVector)>> {
+        let mut vectors = self.stored_vectors(key)?;
+        let mut queued = HashSet::new();
+        let new: Vec<String> = texts
+            .iter()
+            .filter(|text| !vectors.contains_key(*text) && queued.insert(text.as_str()))
+            .cloned()
+            .collect();
+        if !new.is_empty() {
+            let embedded = embedder.embed_passages(&new)?;
+            vectors.extend(new.into_iter().zip(embedded.iter().map(|v| quantize(v))));
+        }
+        Ok(texts
+            .into_iter()
+            .filter_map(|text| {
+                let vector = vectors.get(&text)?.clone();
+                Some((text, vector))
+            })
+            .collect())
+    }
+
+    /// The vectors stored for one Session, by Passage text.
+    fn stored_vectors(&self, key: &str) -> Result<HashMap<String, StoredVector>> {
+        let conn = self.conn.lock().expect("semantic index");
+        let mut stmt = conn.prepare_cached(
+            "SELECT p.text, p.scale, p.vector FROM passages p
+             JOIN sessions s ON s.doc = p.doc
+             WHERE s.key = ?1",
+        )?;
+        let vectors = stmt
+            .query_map([key], |row| {
+                Ok((
+                    row.get(0)?,
+                    StoredVector {
+                        scale: row.get(1)?,
+                        values: row.get(2)?,
+                    },
+                ))
+            })?
+            .collect::<std::result::Result<_, _>>()?;
+        Ok(vectors)
+    }
+
     fn write(
         &self,
         stale: &[&(String, &ConversationMeta, String)],
-        done: impl Iterator<Item = (usize, Vec<String>, Vec<Vec<f32>>)>,
+        done: impl Iterator<Item = Embedded>,
     ) -> Result<()> {
         let mut conn = self.conn.lock().expect("semantic index");
         let tx = conn.transaction()?;
         let mut wrote = false;
-        for (at, texts, vectors) in done {
+        for Embedded { at, passages } in done {
             let (key, meta, stamp) = stale[at];
             delete(&tx, key)?;
             tx.execute(
@@ -377,11 +443,10 @@ impl SemanticIndex {
                 params![key, harness_name(meta.harness), meta.id, stamp],
             )?;
             let doc = tx.last_insert_rowid();
-            for (ord, (text, vector)) in texts.iter().zip(&vectors).enumerate() {
-                let (scale, values) = quantize(vector);
+            for (ord, (text, vector)) in passages.iter().enumerate() {
                 tx.execute(
                     "INSERT INTO passages (doc, ord, text, scale, vector) VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![doc, ord as i64, text, scale as f64, values],
+                    params![doc, ord as i64, text, vector.scale, vector.values],
                 )?;
             }
             wrote = true;
@@ -515,19 +580,25 @@ fn delete(conn: &Connection, key: &str) -> Result<()> {
 
 /// int8 values and the scale that turns them back into the vector:
 /// `vector[i] ≈ values[i] * scale`.
-fn quantize(vector: &[f32]) -> (f32, Vec<u8>) {
+fn quantize(vector: &[f32]) -> StoredVector {
     let largest = vector
         .iter()
         .fold(0.0_f32, |max, value| max.max(value.abs()));
     if largest == 0.0 {
-        return (0.0, vec![0; vector.len()]);
+        return StoredVector {
+            scale: 0.0,
+            values: vec![0; vector.len()],
+        };
     }
     let scale = largest / 127.0;
     let values = vector
         .iter()
         .map(|value| (value / scale).round().clamp(-127.0, 127.0) as i8 as u8)
         .collect();
-    (scale, values)
+    StoredVector {
+        scale: scale as f64,
+        values,
+    }
 }
 
 fn excerpt(text: &str) -> String {
@@ -574,8 +645,12 @@ mod tests {
     #[test]
     fn quantized_vectors_keep_their_direction() {
         let vector = super::super::embedder::normalize(vec![0.3, -0.7, 0.05, 0.6]);
-        let (scale, values) = quantize(&vector);
-        let restored: Vec<f32> = values.iter().map(|v| *v as i8 as f32 * scale).collect();
+        let stored = quantize(&vector);
+        let restored: Vec<f32> = stored
+            .values
+            .iter()
+            .map(|value| *value as i8 as f32 * stored.scale as f32)
+            .collect();
         let cosine: f32 = vector.iter().zip(&restored).map(|(a, b)| a * b).sum();
         assert!(cosine > 0.999, "cosine {cosine}");
     }
@@ -614,6 +689,101 @@ mod tests {
             .search(&mut WordHashEmbedder, "anything", 5)
             .unwrap()
             .is_empty());
+    }
+
+    /// Records which Passages the model was asked to embed.
+    #[derive(Default)]
+    struct RecordingEmbedder {
+        embedded: Vec<String>,
+    }
+
+    impl Embedder for RecordingEmbedder {
+        fn model_id(&self) -> &str {
+            WordHashEmbedder.model_id()
+        }
+        fn relevance_floor(&self) -> f32 {
+            WordHashEmbedder.relevance_floor()
+        }
+        fn embed_passages(&mut self, passages: &[String]) -> Result<Vec<Vec<f32>>> {
+            self.embedded.extend_from_slice(passages);
+            WordHashEmbedder.embed_passages(passages)
+        }
+        fn embed_query(&mut self, query: &str) -> Result<Vec<f32>> {
+            WordHashEmbedder.embed_query(query)
+        }
+    }
+
+    fn exchange(number: usize) -> String {
+        format!(
+            "{{\"type\":\"user\",\"uuid\":\"u{number}\",\"message\":{{\"role\":\"user\",\"content\":\"question {number}\"}}}}\n\
+             {{\"type\":\"assistant\",\"uuid\":\"a{number}\",\"message\":{{\"role\":\"assistant\",\"content\":[{{\"type\":\"text\",\"text\":\"answer {number}\"}}]}}}}\n"
+        )
+    }
+
+    fn stored_passages(index: &SemanticIndex, key: &str) -> Vec<(i64, String, StoredVector)> {
+        let conn = index.conn.lock().unwrap();
+        let mut stmt = conn
+            .prepare(
+                "SELECT ord, text, scale, vector FROM passages
+                 WHERE doc = (SELECT doc FROM sessions WHERE key = ?1) ORDER BY ord",
+            )
+            .unwrap();
+        let rows = stmt
+            .query_map([key], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    StoredVector {
+                        scale: row.get(2)?,
+                        values: row.get(3)?,
+                    },
+                ))
+            })
+            .unwrap()
+            .collect::<std::result::Result<_, _>>()
+            .unwrap();
+        rows
+    }
+
+    #[test]
+    fn an_append_embeds_only_the_new_passages() {
+        let home = tempfile::tempdir().unwrap();
+        let roots = crate::unified::HistoryRoots::under_home(home.path());
+        let project = roots.claude_projects.join("-work");
+        fs::create_dir_all(&project).unwrap();
+        let file = project.join("11111111-2222-4333-8444-555555555555.jsonl");
+        fs::write(&file, (0..5).map(exchange).collect::<String>()).unwrap();
+        let history = AgentHistory::with_roots(roots);
+        let index = SemanticIndex::open(&home.path().join("semantic.sqlite")).unwrap();
+        let sync_recorded = |index: &SemanticIndex| {
+            let mut embedder = RecordingEmbedder::default();
+            index
+                .sync(
+                    &history,
+                    &history.list_sessions(None),
+                    &mut embedder,
+                    |_| {},
+                    &AtomicBool::new(false),
+                )
+                .unwrap()
+                .expect("no other sync running");
+            embedder.embedded
+        };
+        assert_eq!(sync_recorded(&index).len(), 5);
+
+        let appended = fs::read_to_string(&file).unwrap() + &exchange(5);
+        fs::write(&file, &appended).unwrap();
+
+        assert_eq!(sync_recorded(&index), ["question 5\n\nanswer 5"]);
+        let session = &history.list_sessions(None)[0];
+        let session_key = key(session.harness, &session.id);
+        let rebuilt = SemanticIndex::open(&home.path().join("rebuilt.sqlite")).unwrap();
+        assert_eq!(sync_recorded(&rebuilt).len(), 6);
+        assert_eq!(
+            stored_passages(&index, &session_key),
+            stored_passages(&rebuilt, &session_key),
+            "the same index as embedding everything again"
+        );
     }
 
     #[test]
