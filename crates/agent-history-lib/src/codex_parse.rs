@@ -6,12 +6,13 @@
 //! rollout has one.
 
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 
 use crate::formatting::parse_rfc3339_ms;
 use crate::injected::{self, UserRecord};
 use crate::transcript::{
     edits_from_apply_patch, unwrap_shell, ChildRef, EditChange, FileEdit, Part, Role, TokenUsage,
-    ToolCall, ToolKind, Transcript, TranscriptBuilder, TurnMeta,
+    ToolCall, ToolKind, Transcript, TranscriptBuilder, TurnMeta, UsageRecord,
 };
 
 #[derive(Debug, Clone, Default)]
@@ -28,7 +29,11 @@ pub(crate) struct CodexParser {
     legacy: TranscriptBuilder,
     header: CodexHeader,
     model: Option<String>,
+    models_seen: BTreeSet<String>,
     usage: Option<TokenUsage>,
+    usage_records: Vec<UsageRecord>,
+    forked_from_parent: bool,
+    inherited_usage: Option<TokenUsage>,
     line_no: usize,
 }
 
@@ -39,7 +44,11 @@ impl CodexParser {
             legacy: TranscriptBuilder::new(),
             header: CodexHeader::default(),
             model: None,
+            models_seen: BTreeSet::new(),
             usage: None,
+            usage_records: Vec::new(),
+            forked_from_parent: false,
+            inherited_usage: None,
             line_no: 0,
         }
     }
@@ -66,6 +75,7 @@ impl CodexParser {
                 if let Some(model) = payload.get("model").and_then(Value::as_str) {
                     if !model.is_empty() {
                         self.model = Some(model.to_string());
+                        self.models_seen.insert(model.to_string());
                     }
                 }
             }
@@ -92,8 +102,58 @@ impl CodexParser {
         } else {
             self.legacy
         };
-        if let Some(usage) = self.usage {
-            builder.set_usage(usage);
+        if let Some(total_usage) = self.usage {
+            let usage = if self.forked_from_parent {
+                self.inherited_usage
+                    .and_then(|inherited| subtract_usage(total_usage, inherited))
+            } else {
+                Some(total_usage)
+            };
+            let Some(usage) = usage else {
+                // A fork's cumulative counter includes its parent. Without a
+                // recoverable baseline, retaining it would double-count that
+                // usage in the side chat.
+                builder.set_usage_records(TokenUsage::default(), Vec::new());
+                return (self.header, builder.finish());
+            };
+
+            let mut record_total = TokenUsage::default();
+            for record in &self.usage_records {
+                record_total.add(record.usage);
+            }
+
+            if self.forked_from_parent {
+                if record_total == usage {
+                    builder.set_usage_records(usage, self.usage_records);
+                } else {
+                    let model = (self.models_seen.len() == 1)
+                        .then(|| self.models_seen.iter().next().cloned())
+                        .flatten();
+                    builder.set_usage_records(
+                        usage,
+                        vec![UsageRecord {
+                            model,
+                            usage,
+                            context_tokens: None,
+                        }],
+                    );
+                }
+            } else if self.usage_records.is_empty() || record_total != usage {
+                builder.clear_response_usage();
+                let model = (self.models_seen.len() == 1)
+                    .then(|| self.models_seen.iter().next().cloned())
+                    .flatten();
+                builder.set_usage_records(
+                    usage,
+                    vec![UsageRecord {
+                        model,
+                        usage,
+                        context_tokens: None,
+                    }],
+                );
+            } else {
+                builder.set_usage_records(usage, self.usage_records);
+            }
         }
         (self.header, builder.finish())
     }
@@ -109,6 +169,7 @@ impl CodexParser {
 
     fn read_session_meta(&mut self, payload: &Value) {
         let text = |key: &str| payload.get(key).and_then(Value::as_str).map(String::from);
+        self.forked_from_parent |= text("forked_from_id").is_some_and(|id| !id.is_empty());
         if self.header.id.is_none() {
             self.header.id = text("id");
         }
@@ -128,19 +189,48 @@ impl CodexParser {
     }
 
     fn read_token_count(&mut self, payload: &Value) {
-        let Some(total) = payload
-            .get("info")
-            .and_then(|info| info.get("total_token_usage"))
-        else {
+        let Some(info) = payload.get("info") else {
             return;
         };
-        let field = |key: &str| total.get(key).and_then(Value::as_u64).unwrap_or(0);
-        let cached = field("cached_input_tokens");
-        self.usage = Some(TokenUsage {
-            input: field("input_tokens").saturating_sub(cached),
-            output: field("output_tokens") + field("reasoning_output_tokens"),
-            cached,
-        });
+        let Some(total) = info.get("total_token_usage") else {
+            return;
+        };
+        let first_total = self.usage.is_none();
+        let includes_reasoning = info
+            .get("last_usage_includes_reasoning")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let total_usage = codex_usage(total, includes_reasoning);
+        let previous_usage = self.usage.replace(total_usage);
+        if previous_usage == Some(total_usage) {
+            return;
+        }
+
+        let Some(last) = info.get("last_token_usage") else {
+            return;
+        };
+        let usage = codex_usage(last, includes_reasoning);
+        if first_total && self.forked_from_parent {
+            self.inherited_usage = subtract_usage(total_usage, usage);
+        }
+        if !usage.is_empty() {
+            let record = UsageRecord {
+                model: self.model.clone(),
+                usage,
+                context_tokens: last.get("input_tokens").and_then(Value::as_u64),
+            };
+            self.items.add_response_usage(
+                record.model.clone(),
+                record.usage,
+                record.context_tokens,
+            );
+            self.legacy.add_response_usage(
+                record.model.clone(),
+                record.usage,
+                record.context_tokens,
+            );
+            self.usage_records.push(record);
+        }
     }
 
     fn read_item(&mut self, turn: &str, item: &Value, timestamp_ms: Option<i64>) {
@@ -592,6 +682,34 @@ pub(crate) fn parse_codex_file(
     Ok(parser.finish())
 }
 
+fn codex_usage(value: &Value, includes_reasoning: bool) -> TokenUsage {
+    let field = |key: &str| value.get(key).and_then(Value::as_u64).unwrap_or(0);
+    let cached = field("cached_input_tokens");
+    let cache_write = field("cache_write_input_tokens");
+    let reasoning = if includes_reasoning {
+        0
+    } else {
+        field("reasoning_output_tokens")
+    };
+    TokenUsage {
+        input: field("input_tokens")
+            .saturating_sub(cached)
+            .saturating_sub(cache_write),
+        output: field("output_tokens").saturating_add(reasoning),
+        cached,
+        cache_write,
+    }
+}
+
+fn subtract_usage(total: TokenUsage, inherited: TokenUsage) -> Option<TokenUsage> {
+    Some(TokenUsage {
+        input: total.input.checked_sub(inherited.input)?,
+        output: total.output.checked_sub(inherited.output)?,
+        cached: total.cached.checked_sub(inherited.cached)?,
+        cache_write: total.cache_write.checked_sub(inherited.cache_write)?,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -674,7 +792,8 @@ mod tests {
             Some(TokenUsage {
                 input: 40,
                 output: 7,
-                cached: 60
+                cached: 60,
+                cache_write: 0,
             })
         );
     }

@@ -45,6 +45,7 @@ The app lives in `Library/Application Support/Claude/`. It keeps its own list of
 | Newer item store | `.codex/thread_history_1.sqlite` (`thread_items`); deliberately **not** read, see ADR 0003 |
 
 - **Rollouts.** A rollout starts with a `session_meta` line (id, cwd, cli_version, source). After that come `response_item` lines (what the model sees: messages, function calls and outputs, reasoning) and `event_msg` lines (what Codex's own UIs draw: `task_started`, `user_message`, `agent_message`, `task_complete`, `item_completed`). Recent rollouts carry structured `item_completed` items with Codex's own command classification; `codex_parse.rs` prefers those when present.
+- **Forked side chats.** `session_meta.forked_from_id` identifies the parent. Their `total_token_usage` starts with the parent's cumulative counter, while `last_token_usage` reports each new response. The reader subtracts the inherited baseline before estimating the side chat's total; if it cannot recover the baseline, it omits that total rather than count the parent's usage again.
 - **The `threads` table** includes `id`, `title`, `rollout_path`, `cwd`, `archived`, `archived_at`, `has_user_event`, `preview`/`first_user_message`, `source`, `model_provider`, `cli_version`, `history_mode`, sandbox and approval settings, `is_pinned` and `agent_role`. Columns come and go between Codex versions (sqlx migrations), so writes check `PRAGMA table_info` and refuse on drift.
 - **Codex's lists only show a thread when both of these hold:**
   - It has a `threads` row with a `preview`. Codex itself adds the row only when a thread is resumed.
@@ -103,6 +104,7 @@ Three apps share `.gemini/`: `antigravity` (the IDE's agent), `antigravity-cli` 
 | File | What |
 |---|---|
 | `~/.config/agent-history/config.json` | Settings shared by every frontend (Harness commands, terminal); TUI view state at top level, desktop view state under `"desktop"` |
+| `~/.config/agent-history/pricing.json`, `pricing.<harness>.json` | Optional generic and Harness-specific token-price overrides for the desktop Session cost estimate; see [`pricing.md`](pricing.md) |
 | `~/.local/share/agent-history/search.sqlite` | FTS5 trigram index (ADR 0004). Large on a big history: about 1 GB for ~10k sessions |
 | `~/.local/share/agent-history/semantic.sqlite`, `models/` | Semantic search (ADR 0006), present only once turned on |
 | `~/.local/share/agent-history/stars.json`, `labels.json` | Stars and Labels, keyed by Harness + Session id |

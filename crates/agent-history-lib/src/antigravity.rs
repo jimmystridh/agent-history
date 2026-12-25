@@ -487,13 +487,16 @@ fn push_step(builder: &mut TranscriptBuilder, index: i64, step: &Step, conversat
         timestamp_ms: metadata.created_at.as_ref().and_then(|t| t.as_ms()),
     };
     let key = index.to_string();
-    if let Some(usage) = &metadata.model_usage {
-        builder.add_usage(TokenUsage {
-            input: usage.input_tokens + usage.cache_write_tokens,
+    let response_usage = metadata.model_usage.as_ref().map(|usage| {
+        let usage = TokenUsage {
+            input: usage.input_tokens,
             output: usage.output_tokens,
             cached: usage.cache_read_tokens,
-        });
-    }
+            cache_write: usage.cache_write_tokens,
+        };
+        let context_tokens = usage.input + usage.cached + usage.cache_write;
+        (usage, context_tokens)
+    });
     match step.r#type {
         step_type::USER_INPUT => {
             let text = user_text(step);
@@ -510,27 +513,26 @@ fn push_step(builder: &mut TranscriptBuilder, index: i64, step: &Step, conversat
             }
         }
         step_type::PLANNER_RESPONSE => {
-            let Some(response) = &step.planner_response else {
-                return;
-            };
-            if !response.thinking.trim().is_empty() {
-                let part = Part::Thinking {
-                    key: format!("{key}:thinking"),
-                    text: response.thinking.clone(),
+            if let Some(response) = &step.planner_response {
+                if !response.thinking.trim().is_empty() {
+                    let part = Part::Thinking {
+                        key: format!("{key}:thinking"),
+                        text: response.thinking.clone(),
+                    };
+                    builder.push(&key, Role::Assistant, meta.clone(), part);
+                }
+                let text = if response.modified_response.is_empty() {
+                    &response.response
+                } else {
+                    &response.modified_response
                 };
-                builder.push(&key, Role::Assistant, meta.clone(), part);
-            }
-            let text = if response.modified_response.is_empty() {
-                &response.response
-            } else {
-                &response.modified_response
-            };
-            if !text.trim().is_empty() {
-                let part = Part::Text {
-                    key: format!("{key}:text"),
-                    text: text.clone(),
-                };
-                builder.push(&key, Role::Assistant, meta, part);
+                if !text.trim().is_empty() {
+                    let part = Part::Text {
+                        key: format!("{key}:text"),
+                        text: text.clone(),
+                    };
+                    builder.push(&key, Role::Assistant, meta, part);
+                }
             }
         }
         step_type::SYSTEM_MESSAGE => {
@@ -575,6 +577,9 @@ fn push_step(builder: &mut TranscriptBuilder, index: i64, step: &Step, conversat
                 builder.push(&key, Role::Assistant, meta, Part::ToolCall(call));
             }
         }
+    }
+    if let Some((usage, context_tokens)) = response_usage {
+        builder.add_response_usage(None, usage, Some(context_tokens));
     }
 }
 

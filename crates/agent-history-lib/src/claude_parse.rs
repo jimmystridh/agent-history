@@ -184,7 +184,7 @@ impl ClaudeParser {
                 self.current_model = Some(model.to_string());
             }
         }
-        self.read_usage(message);
+        let usage = self.read_usage(message);
 
         let key = self.line_key(v);
         let meta = TurnMeta {
@@ -204,6 +204,10 @@ impl ClaudeParser {
                 }
             }
             _ => {}
+        }
+        if let Some((model, usage, context_tokens)) = usage {
+            self.builder
+                .add_response_usage(model, usage, Some(context_tokens));
         }
     }
 
@@ -314,21 +318,22 @@ impl ClaudeParser {
         );
     }
 
-    fn read_usage(&mut self, message: &Value) {
-        let Some(usage) = message.get("usage") else {
-            return;
-        };
+    fn read_usage(&mut self, message: &Value) -> Option<(Option<String>, TokenUsage, u64)> {
+        let usage = message.get("usage")?;
         if let Some(id) = message.get("id").and_then(Value::as_str) {
             if !self.seen_usage.insert(id.to_string()) {
-                return;
+                return None;
             }
         }
         let field = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or(0);
-        self.builder.add_usage(TokenUsage {
-            input: field("input_tokens") + field("cache_creation_input_tokens"),
+        let usage = TokenUsage {
+            input: field("input_tokens"),
             output: field("output_tokens"),
             cached: field("cache_read_input_tokens"),
-        });
+            cache_write: field("cache_creation_input_tokens"),
+        };
+        let context_tokens = usage.input + usage.cached + usage.cache_write;
+        Some((self.current_model.clone(), usage, context_tokens))
     }
 
     fn child_ref(&self, tool_use_result: &Value) -> Option<ChildRef> {
@@ -470,7 +475,8 @@ mod tests {
             Some(TokenUsage {
                 input: 10,
                 output: 5,
-                cached: 100
+                cached: 100,
+                cache_write: 0,
             })
         );
     }
