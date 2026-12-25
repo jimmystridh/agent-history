@@ -114,8 +114,9 @@ fn workspace(spec: &Conversation) -> Workspace {
 }
 
 fn write_conversation(file: &Path, spec: &Conversation, steps: &[Step]) -> Result<()> {
-    let conn = Connection::open(file)?;
-    conn.execute_batch(
+    let mut connection = Connection::open(file)?;
+    let tx = connection.transaction()?;
+    tx.execute_batch(
         "CREATE TABLE trajectory_metadata_blob (id text DEFAULT 'main', data blob, PRIMARY KEY (id));
          CREATE TABLE steps (idx integer, step_type integer NOT NULL DEFAULT 0,
              status integer NOT NULL DEFAULT 0, has_subtrajectory numeric NOT NULL DEFAULT false,
@@ -127,22 +128,24 @@ fn write_conversation(file: &Path, spec: &Conversation, steps: &[Step]) -> Resul
         created_at: Some(Timestamp::from_ms(spec.start_ms)),
         parent_conversation_id: spec.parent.clone(),
     };
-    conn.execute(
+    tx.execute(
         "INSERT INTO trajectory_metadata_blob (data) VALUES (?1)",
         [metadata.encode_to_vec()],
     )?;
     for (index, step) in steps.iter().enumerate() {
-        conn.execute(
+        tx.execute(
             "INSERT INTO steps (idx, step_type, status, step_payload) VALUES (?1, ?2, ?3, ?4)",
             params![index as i64, step.r#type, step.status, step.encode_to_vec()],
         )?;
     }
+    tx.commit()?;
     Ok(())
 }
 
 fn write_summary(db: &Path, spec: &Conversation, title: &str, last_ms: i64) -> Result<()> {
-    let conn = Connection::open(db)?;
-    conn.execute_batch(
+    let mut connection = Connection::open(db)?;
+    let tx = connection.transaction()?;
+    tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS conversation_summaries (conversation_id text,
              title text NOT NULL DEFAULT '', preview text NOT NULL DEFAULT '',
              step_count integer NOT NULL DEFAULT 0, last_modified_time datetime NOT NULL,
@@ -155,7 +158,7 @@ fn write_summary(db: &Path, spec: &Conversation, title: &str, last_ms: i64) -> R
         created_time: Some(Timestamp::from_ms(spec.start_ms)),
         workspaces: vec![workspace(spec)],
     };
-    conn.execute(
+    tx.execute(
         "INSERT OR REPLACE INTO conversation_summaries
              (conversation_id, title, preview, last_modified_time, workspace_uris,
               parent_conversation_id, raw_summary)
@@ -168,6 +171,7 @@ fn write_summary(db: &Path, spec: &Conversation, title: &str, last_ms: i64) -> R
             raw.encode_to_vec()
         ],
     )?;
+    tx.commit()?;
     Ok(())
 }
 
