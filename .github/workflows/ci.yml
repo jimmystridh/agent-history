@@ -40,12 +40,7 @@ jobs:
             artifact_name: agent-history.exe
             asset_name: agent-history-windows-arm64
             use_cross: false
-          # macOS builds
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            artifact_name: agent-history
-            asset_name: agent-history-macos-amd64
-            use_cross: false
+          # Both macOS targets use the same host checks and runner.
           - os: macos-latest
             target: aarch64-apple-darwin
             artifact_name: agent-history
@@ -135,6 +130,21 @@ jobs:
         with:
           name: ${{ matrix.asset_name }}
           path: ${{ env.ASSET_PATH }}
+          if-no-files-found: error
+
+      - name: Build and package the Intel Mac binary
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add x86_64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
+          tar -czf agent-history-macos-amd64.tar.gz -C target/x86_64-apple-darwin/release agent-history
+
+      - name: Upload Intel Mac release asset
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: agent-history-macos-amd64
+          path: agent-history-macos-amd64.tar.gz
           if-no-files-found: error
 
   desktop:
