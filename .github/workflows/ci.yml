@@ -22,6 +22,7 @@ jobs:
           # Linux builds (using musl for static linking via cross)
           - os: ubuntu-latest
             target: x86_64-unknown-linux-musl
+            host_checks: true
             artifact_name: agent-history
             asset_name: agent-history-linux-amd64
             use_cross: true
@@ -33,6 +34,7 @@ jobs:
           # Windows builds
           - os: windows-latest
             target: x86_64-pc-windows-msvc
+            host_checks: true
             artifact_name: agent-history.exe
             asset_name: agent-history-windows-amd64
             use_cross: false
@@ -49,6 +51,7 @@ jobs:
             use_cross: false
           - os: macos-latest
             target: aarch64-apple-darwin
+            host_checks: true
             artifact_name: agent-history
             asset_name: agent-history-macos-arm64
             use_cross: false
@@ -66,16 +69,20 @@ jobs:
         if: matrix.use_cross == true
         run: cargo install cross --git https://github.com/cross-rs/cross --locked
 
+      # Clippy and the tests build for the runner, not for matrix.target, so
+      # one job per OS runs them.
       - name: Run Clippy
+        if: matrix.host_checks
         run: cargo clippy --all-targets --all-features -- -D warnings
 
       # --- TESTS: Regular tests on all platforms ---
       - name: Run regular tests
+        if: matrix.host_checks
         run: cargo test --workspace --exclude agent-history-gui --tests -- --nocapture
 
       # --- TESTS: Ignored tests only on Linux ---
       - name: Run ignored tests (Linux only)
-        if: runner.os == 'Linux'
+        if: matrix.host_checks && runner.os == 'Linux'
         run: cargo test --workspace --exclude agent-history-gui --tests -- --ignored --nocapture
 
       # --- shared code ---------
