@@ -67,7 +67,7 @@ cargo run -- --demo                            # TUI on fixture data
 cargo run -p agent-history-gui -- --demo       # desktop app on fixture data
 cargo run -p agent-history-cli -- list         # ah
 
-cargo test --all                               # full suite (the goldens take ~1.5 min)
+cargo test --all                               # full suite, including all golden screenshots on macOS
 cargo test -p agent-history-gui shortcut       # by name
 cargo test -- --ignored                        # tests against real data on this machine
 cargo clippy --all-targets --all-features -- -D warnings
@@ -81,13 +81,14 @@ Before every commit, all three must be clean: `cargo fmt --all`, clippy with `-D
 `crates/agent-history-gui/tests/goldens.rs` renders every scene in `scenes.rs`, light and dark, at 1280×820, and compares them with `tests/golden/*.png`. It runs on macOS only, because fonts render differently elsewhere.
 
 ```bash
+cargo test -p agent-history-gui --test goldens -- scenes_match_their_goldens::settings --exact
 RUNE_BLESS=1 cargo test -p agent-history-gui --test goldens   # write new goldens
 target/debug/agent-history-desktop --snap /tmp/x.png --scene settings --settle \
   --size 1280x820 --scale 1 --theme dark --demo                # one scene
 ```
 
 - Use a **debug** build for `--snap`: release builds of Rune ignore the snapshot flags and open a real window.
-- Adding a scene means adding it to both `scenes.rs` and the `SCENES` array in `goldens.rs`.
+- Adding a scene means adding it to both `scenes.rs` and the `scene!` list in `goldens.rs`.
 - After re-blessing, look at the changed PNGs. A re-bless is a visual review, not a formality.
 
 ### Building and installing the apps

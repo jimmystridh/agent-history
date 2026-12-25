@@ -8,30 +8,6 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const SCENES: [&str; 22] = [
-    "projects",
-    "recent",
-    "recent-created",
-    "transcript",
-    "steps",
-    "subagent",
-    "codex",
-    "antigravity",
-    "palette",
-    "settings",
-    "shortcuts",
-    "archive",
-    "find",
-    "starred",
-    "labels",
-    "label-filter",
-    "label-picker",
-    "label-settings",
-    "label-search",
-    "semantic-offer",
-    "semantic-search",
-    "similar",
-];
 /// A pixel differs when a channel moves by more than this.
 const CHANNEL_TOLERANCE: u8 = 24;
 /// A scene fails when more than this share of its pixels differ.
@@ -78,6 +54,9 @@ fn pixels(path: &Path) -> (u32, u32, Vec<u8>) {
 
 /// The share of pixels that differ beyond the channel tolerance.
 fn difference(a: &Path, b: &Path) -> f64 {
+    if std::fs::read(a).unwrap() == std::fs::read(b).unwrap() {
+        return 0.0;
+    }
     let (wa, ha, pa) = pixels(a);
     let (wb, hb, pb) = pixels(b);
     if (wa, ha) != (wb, hb) {
@@ -95,36 +74,33 @@ fn difference(a: &Path, b: &Path) -> f64 {
     differing as f64 / (wa * ha) as f64
 }
 
-#[test]
-fn scenes_match_their_goldens() {
+fn check_scene(scene: &str) {
     let bless = std::env::var_os("RUNE_BLESS").is_some();
     let out = tempfile::tempdir().unwrap();
     let mut failures = Vec::new();
-    for scene in SCENES {
-        for theme in ["light", "dark"] {
-            let name = format!("{scene}-{theme}.png");
-            let actual = out.path().join(&name);
-            snap(scene, theme, &actual);
-            let golden = golden_dir().join(&name);
-            if bless {
-                std::fs::copy(&actual, &golden).unwrap();
-                continue;
-            }
-            if !golden.exists() {
-                failures.push(format!("{name}: no golden (run with RUNE_BLESS=1)"));
-                continue;
-            }
-            let share = difference(&actual, &golden);
-            if share > PIXEL_TOLERANCE {
-                let kept =
-                    Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("golden-mismatch-{name}"));
-                std::fs::copy(&actual, &kept).unwrap();
-                failures.push(format!(
-                    "{name}: {:.2}% of pixels differ (actual at {})",
-                    share * 100.0,
-                    kept.display()
-                ));
-            }
+    for theme in ["light", "dark"] {
+        let name = format!("{scene}-{theme}.png");
+        let actual = out.path().join(&name);
+        snap(scene, theme, &actual);
+        let golden = golden_dir().join(&name);
+        if bless {
+            std::fs::copy(&actual, &golden).unwrap();
+            continue;
+        }
+        if !golden.exists() {
+            failures.push(format!("{name}: no golden (run with RUNE_BLESS=1)"));
+            continue;
+        }
+        let share = difference(&actual, &golden);
+        if share > PIXEL_TOLERANCE {
+            let kept =
+                Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("golden-mismatch-{name}"));
+            std::fs::copy(&actual, &kept).unwrap();
+            failures.push(format!(
+                "{name}: {:.2}% of pixels differ (actual at {})",
+                share * 100.0,
+                kept.display()
+            ));
         }
     }
     assert!(
@@ -132,4 +108,38 @@ fn scenes_match_their_goldens() {
         "golden mismatches:\n{}",
         failures.join("\n")
     );
+}
+
+mod scenes_match_their_goldens {
+    macro_rules! scene {
+        ($name:ident, $scene:literal) => {
+            #[test]
+            fn $name() {
+                super::check_scene($scene);
+            }
+        };
+    }
+
+    scene!(projects, "projects");
+    scene!(recent, "recent");
+    scene!(recent_created, "recent-created");
+    scene!(transcript, "transcript");
+    scene!(steps, "steps");
+    scene!(subagent, "subagent");
+    scene!(codex, "codex");
+    scene!(antigravity, "antigravity");
+    scene!(palette, "palette");
+    scene!(settings, "settings");
+    scene!(shortcuts, "shortcuts");
+    scene!(archive, "archive");
+    scene!(find, "find");
+    scene!(starred, "starred");
+    scene!(labels, "labels");
+    scene!(label_filter, "label-filter");
+    scene!(label_picker, "label-picker");
+    scene!(label_settings, "label-settings");
+    scene!(label_search, "label-search");
+    scene!(semantic_offer, "semantic-offer");
+    scene!(semantic_search, "semantic-search");
+    scene!(similar, "similar");
 }

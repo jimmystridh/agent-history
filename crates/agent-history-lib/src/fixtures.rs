@@ -382,8 +382,9 @@ struct CodexThread<'a> {
 fn codex(roots: &HistoryRoots, code: &Code, now: i64) -> Result<()> {
     let home = CodexHome::at(roots.codex_home.clone());
     fs::create_dir_all(home.root())?;
-    let db = Connection::open(home.state_db())?;
-    db.execute_batch(CODEX_STATE_SCHEMA)?;
+    let mut connection = Connection::open(home.state_db())?;
+    let tx = connection.transaction()?;
+    tx.execute_batch(CODEX_STATE_SCHEMA)?;
 
     let webhook = CodexThread {
         id: "01a2b3c4-0000-7000-8000-00000000c001",
@@ -492,7 +493,7 @@ fn codex(roots: &HistoryRoots, code: &Code, now: i64) -> Result<()> {
         (&tokens, tokens_lines),
     ] {
         let rollout = write_codex_rollout(&home, thread, lines)?;
-        db.execute(
+        tx.execute(
             "INSERT INTO threads (id, rollout_path, created_at, updated_at, created_at_ms, updated_at_ms,
                                   cwd, title, name, archived, archived_at, git_branch, model)
              VALUES (?1, ?2, ?3 / 1000, ?4 / 1000, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'gpt-5.5-codex')",
@@ -510,10 +511,12 @@ fn codex(roots: &HistoryRoots, code: &Code, now: i64) -> Result<()> {
             ],
         )?;
     }
-    db.execute(
+    tx.execute(
         "INSERT INTO thread_spawn_edges VALUES (?1, ?2, 'completed')",
         params![webhook.id, child.id],
     )?;
+
+    tx.commit()?;
 
     // History from before Codex kept a database: legacy records, no row.
     let legacy = CodexThread {
@@ -637,8 +640,9 @@ fn droid(roots: &HistoryRoots, code: &Code, now: i64) -> Result<()> {
 
 fn opencode(roots: &HistoryRoots, code: &Code, now: i64) -> Result<()> {
     fs::create_dir_all(roots.opencode_db.parent().expect("opencode dir"))?;
-    let db = Connection::open(&roots.opencode_db)?;
-    db.execute_batch(
+    let mut connection = Connection::open(&roots.opencode_db)?;
+    let tx = connection.transaction()?;
+    tx.execute_batch(
         "CREATE TABLE session (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, parent_id TEXT,
             slug TEXT NOT NULL, directory TEXT NOT NULL, title TEXT NOT NULL, version TEXT NOT NULL,
             time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, time_archived INTEGER,
@@ -651,7 +655,7 @@ fn opencode(roots: &HistoryRoots, code: &Code, now: i64) -> Result<()> {
     let start = now - 30 * HOUR;
     let session =
         |id: &str, parent: Option<&str>, title: &str, offset: i64| {
-            db.execute(
+            tx.execute(
             "INSERT INTO session VALUES (?1, 'p1', ?2, ?1, ?3, ?4, '1.0', ?5, ?6, NULL, 'build')",
             params![id, parent, code.design, title, start + offset, start + offset + 20 * MINUTE],
         )
@@ -667,12 +671,12 @@ fn opencode(roots: &HistoryRoots, code: &Code, now: i64) -> Result<()> {
     let mut clock = start;
     let mut message = |session: &str, id: &str, data: Value, parts: Vec<Value>| -> Result<()> {
         clock += 30_000;
-        db.execute(
+        tx.execute(
             "INSERT INTO message VALUES (?1, ?2, ?3, ?3, ?4)",
             params![id, session, clock, data.to_string()],
         )?;
         for (index, part) in parts.into_iter().enumerate() {
-            db.execute(
+            tx.execute(
                 "INSERT INTO part VALUES (?1, ?2, ?3, ?4, ?4, ?5)",
                 params![
                     format!("{id}-p{index}"),
@@ -746,6 +750,7 @@ fn opencode(roots: &HistoryRoots, code: &Code, now: i64) -> Result<()> {
             json!({"type": "text", "text": "14 hard-coded colors in 6 files."}),
         ],
     )?;
+    tx.commit()?;
     Ok(())
 }
 
