@@ -1,10 +1,12 @@
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{BufReader, BufWriter};
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
 use crate::error::Result;
+use crate::replace::write_like;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,6 +33,9 @@ pub struct SessionIndexEntry {
     pub project_path: Option<String>,
     #[serde(default)]
     pub is_sidechain: Option<bool>,
+    /// What Claude Code writes that agent-history does not know.
+    #[serde(flatten)]
+    pub other: Map<String, Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -40,6 +45,8 @@ pub struct SessionIndex {
     pub entries: Vec<SessionIndexEntry>,
     #[serde(default)]
     pub original_path: Option<String>,
+    #[serde(flatten)]
+    pub other: Map<String, Value>,
 }
 
 impl SessionIndex {
@@ -51,10 +58,9 @@ impl SessionIndex {
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
-        let file = File::create(path)?;
-        let writer = BufWriter::new(file);
-        serde_json::to_writer_pretty(writer, self)?;
-        Ok(())
+        write_like(path, path, |out| {
+            Ok(serde_json::to_writer_pretty(out, self)?)
+        })
     }
 
     pub fn find_entry(&self, session_id: &str) -> Option<&SessionIndexEntry> {
@@ -140,6 +146,7 @@ pub fn update_custom_title(session_file: &Path, new_title: &str) -> Result<()> {
             git_branch: None,
             project_path: None,
             is_sidechain: None,
+            other: Map::new(),
         });
     }
 
@@ -149,4 +156,28 @@ pub fn update_custom_title(session_file: &Path, new_title: &str) -> Result<()> {
 
 pub fn index_path_for_session(session_file: &Path) -> Option<PathBuf> {
     session_file.parent().map(|p| p.join("sessions-index.json"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changing_a_title_keeps_fields_agent_history_does_not_know() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions-index.json");
+        let written = serde_json::json!({
+            "version": 1, "future": {"a": [1, 2]},
+            "entries": [{"sessionId": "s", "fullPath": "/p/s.jsonl", "teamName": "blue"}]
+        });
+        std::fs::write(&path, written.to_string()).unwrap();
+
+        update_custom_title(&dir.path().join("s.jsonl"), "New").unwrap();
+
+        let read: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(read["future"], written["future"]);
+        assert_eq!(read["entries"][0]["teamName"], "blue");
+        assert_eq!(read["entries"][0]["customTitle"], "New");
+    }
 }
