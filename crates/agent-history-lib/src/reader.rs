@@ -60,7 +60,13 @@ fn parse_epoch(v: &Value) -> Option<i64> {
         Value::Number(n) => n
             .as_i64()
             .or_else(|| n.as_f64().map(|f| f as i64))
-            .map(|x| if x < 2_000_000_000 { x * 1000 } else { x }),
+            .map(|x| {
+                if x < 2_000_000_000 {
+                    x.saturating_mul(1000)
+                } else {
+                    x
+                }
+            }),
         Value::String(s) => chrono::DateTime::parse_from_rfc3339(s)
             .ok()
             .map(|dt| dt.timestamp_millis())
@@ -403,6 +409,15 @@ pub fn sort_conversations_by_earliest(convos: &mut [ConversationMeta]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn times_far_before_1970_do_not_overflow() {
+        assert_eq!(parse_epoch(&serde_json::json!(i64::MIN)), Some(i64::MIN));
+        assert_eq!(
+            parse_epoch(&serde_json::json!(1_700_000_000)),
+            Some(1_700_000_000_000)
+        );
+    }
     use std::fs;
     use std::io::Write;
     use tempfile::{Builder, TempDir};
