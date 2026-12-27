@@ -68,13 +68,14 @@ fn excerpt(text: &str, found: Range<usize>) -> (String, Range<usize>) {
     }
     let lead = if start > 0 { "…" } else { "" };
     let tail = if end < text.len() { "…" } else { "" };
-    let flat: String = text[start..end]
-        .chars()
-        .map(|c| if c.is_whitespace() { ' ' } else { c })
-        .collect();
-    let offset = LABEL.len() + lead.len();
-    let matched = offset + found.start - start..offset + found.end - start;
-    (format!("{LABEL}{lead}{flat}{tail}"), matched)
+    let one_line = |part: &str| part.replace(char::is_whitespace, " ");
+    let mut excerpt = format!("{LABEL}{lead}{}", one_line(&text[start..found.start]));
+    let matched_from = excerpt.len();
+    excerpt += &one_line(&text[found.clone()]);
+    let matched = matched_from..excerpt.len();
+    excerpt += &one_line(&text[found.end..end]);
+    excerpt += tail;
+    (excerpt, matched)
 }
 
 #[cfg(test)]
@@ -88,6 +89,14 @@ mod tests {
             Some(7..15)
         );
         assert_eq!(find_ignoring_case("nothing here", "zebra"), None);
+    }
+
+    #[test]
+    fn wide_spaces_do_not_shift_the_match() {
+        let text = "a\u{3000}b\u{a0}needle\u{3000}c";
+        let (excerpt, matched) = excerpt(text, find_ignoring_case(text, "needle").unwrap());
+        assert_eq!(&excerpt[matched], "needle");
+        assert!(excerpt.ends_with("a b needle c"));
     }
 
     #[test]
