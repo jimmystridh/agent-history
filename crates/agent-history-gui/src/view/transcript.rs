@@ -601,10 +601,8 @@ pub fn diff_markdown(edit: &FileEdit, with_path: bool, cwd: Option<&str>) -> Str
             .context_radius(3)
             .missing_newline_hint(false)
             .to_string()
-            .lines()
-            .filter(|line| !line.starts_with("--- ") && !line.starts_with("+++ "))
-            .collect::<Vec<_>>()
-            .join("\n"),
+            .trim_end_matches('\n')
+            .to_string(),
         EditChange::Write { content } => content
             .lines()
             .map(|line| format!("+{line}"))
@@ -627,6 +625,21 @@ pub fn diff_markdown(edit: &FileEdit, with_path: bool, cwd: Option<&str>) -> Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diffs_show_changed_lines_that_look_like_file_headers() {
+        let edit = FileEdit {
+            path: "schema.sql".into(),
+            change: EditChange::Replace {
+                old: "-- users\nselect 1;\n".into(),
+                new: "++ people\nselect 1;\n".into(),
+            },
+        };
+        assert_eq!(
+            diff_markdown(&edit, false, None),
+            "```diff\n@@ -1,2 +1,2 @@\n--- users\n+++ people\n select 1;\n```"
+        );
+    }
 
     #[test]
     fn diff_fences_outrun_backticks_in_the_content() {
