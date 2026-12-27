@@ -3,7 +3,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 
-use crate::app::App;
+use crate::app::{harness_choices, App};
 use crate::app_state::{Mode, PickerKind};
 use crate::rows::{RowItem, SortKey};
 use crate::theme;
@@ -212,22 +212,12 @@ pub(crate) fn render_picker_modal(f: &mut ratatui::Frame, area: Rect, app: &App)
             (" Sort By ", opts)
         }
         PickerKind::Harness => {
-            let current = match app.harness_filter() {
-                None => 0,
-                Some(agent_history_lib::Harness::Claude) => 1,
-                Some(agent_history_lib::Harness::Codex) => 2,
-                Some(agent_history_lib::Harness::Droid) => 3,
-                Some(agent_history_lib::Harness::Opencode) => 4,
-                Some(agent_history_lib::Harness::Antigravity) => 5,
-            };
-            let opts = vec![
-                ("All Harnesses", current == 0),
-                ("Claude Code", current == 1),
-                ("Codex", current == 2),
-                ("Droid", current == 3),
-                ("OpenCode", current == 4),
-                ("Antigravity", current == 5),
-            ];
+            let opts = harness_choices()
+                .map(|choice| {
+                    let label = choice.map_or("All Harnesses", |harness| harness.label());
+                    (label, choice == app.harness_filter())
+                })
+                .collect();
             (" Harness ", opts)
         }
         PickerKind::Transfer => {

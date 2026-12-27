@@ -775,14 +775,9 @@ impl App {
             return;
         }
         self.modals.picker_kind = Some(PickerKind::Harness);
-        self.modals.picker_selected = match self.harness_filter {
-            None => 0,
-            Some(Harness::Claude) => 1,
-            Some(Harness::Codex) => 2,
-            Some(Harness::Droid) => 3,
-            Some(Harness::Opencode) => 4,
-            Some(Harness::Antigravity) => 5,
-        };
+        self.modals.picker_selected = harness_choices()
+            .position(|choice| choice == self.harness_filter)
+            .unwrap_or(0);
     }
 
     pub(crate) fn open_transfer_picker(&mut self) {
@@ -820,14 +815,7 @@ impl App {
                 }
             }
             Some(PickerKind::Harness) => {
-                let new_filter = match self.modals.picker_selected {
-                    0 => None,
-                    1 => Some(Harness::Claude),
-                    2 => Some(Harness::Codex),
-                    3 => Some(Harness::Droid),
-                    4 => Some(Harness::Opencode),
-                    _ => Some(Harness::Antigravity),
-                };
+                let new_filter = harness_choices().nth(self.modals.picker_selected).flatten();
                 if new_filter != self.harness_filter {
                     self.harness_filter = new_filter;
                     let _ = save_harness_filter_pref(self.harness_filter);
@@ -852,7 +840,7 @@ impl App {
     fn picker_item_count(&self) -> usize {
         match self.modals.picker_kind {
             Some(PickerKind::Sort) => 3,
-            Some(PickerKind::Harness) => 5,
+            Some(PickerKind::Harness) => harness_choices().count(),
             Some(PickerKind::Transfer) => self.transfer_targets_for_selected().len(),
             None => 0,
         }
@@ -889,6 +877,11 @@ impl App {
 
 pub(crate) enum PickerAction {
     Transfer(Destination),
+}
+
+/// What the harness picker offers, in order: every harness, then each one.
+pub(crate) fn harness_choices() -> impl Iterator<Item = Option<Harness>> {
+    std::iter::once(None).chain(Harness::all().iter().copied().map(Some))
 }
 
 pub(crate) fn handle_picker_key(app: &mut App, code: KeyCode) -> Option<PickerAction> {
@@ -1003,6 +996,26 @@ mod tests {
         app.label_query = "ci".into();
         app.apply_label_query();
         assert_eq!(app.row_labels(&row).len(), 1, "a second time takes it off");
+    }
+
+    #[test]
+    fn harness_picker_reaches_every_harness() {
+        let home = tempfile::tempdir().unwrap();
+        let roots = agent_history_lib::fixtures::build_fixture_home(
+            home.path(),
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .unwrap();
+        let mut app = App::new_with_roots(roots).unwrap();
+        app.harness_filter = None;
+        app.open_harness_picker();
+        for harness in Harness::all() {
+            app.move_picker(1);
+            let choice = harness_choices().nth(app.modals.picker_selected).flatten();
+            assert_eq!(choice, Some(*harness));
+        }
+        app.move_picker(1);
+        assert_eq!(app.modals.picker_selected, 0, "and round again");
     }
 
     #[test]
