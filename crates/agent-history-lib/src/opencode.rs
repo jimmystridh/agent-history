@@ -98,15 +98,9 @@ impl OpenCodeReader {
         })?;
         for row in rows {
             let (id, title, directory, time_created, time_updated, time_archived, agent) = row?;
-            let summary = if title.trim().is_empty() {
-                None
-            } else {
-                Some(single_line(&title, 240))
-            };
-            let custom_title = agent
-                .as_deref()
-                .map(|a| format!("[{}]", a))
-                .or_else(|| (!title.trim().is_empty()).then(|| title.clone()));
+            let title = Some(title).filter(|title| !title.trim().is_empty());
+            let summary = title.as_deref().map(|title| single_line(title, 240));
+            let custom_title = title.or_else(|| agent.map(|agent| format!("[{agent}]")));
             list.push(ConversationMeta {
                 id,
                 harness: Harness::Opencode,
@@ -330,6 +324,23 @@ fn transcript_part(part_id: &str, part: &Value) -> Option<Part> {
 mod tests {
     use super::*;
     use crate::transcript::ToolKind;
+
+    #[test]
+    fn sessions_go_by_their_title_not_their_agent() {
+        let home = tempfile::tempdir().unwrap();
+        let roots = crate::fixtures::build_fixture_home(home.path(), 1_765_000_000_000).unwrap();
+        let history = crate::AgentHistory::with_roots(roots);
+        let titles: Vec<String> = history
+            .list_sessions(Some(Harness::Opencode))
+            .iter()
+            .filter_map(|meta| meta.title().map(String::from))
+            .collect();
+        assert!(!titles.is_empty());
+        assert!(
+            titles.iter().all(|title| !title.starts_with('[')),
+            "{titles:?}"
+        );
+    }
 
     #[test]
     fn maps_text_and_tool_parts() {
