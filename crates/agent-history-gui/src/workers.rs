@@ -1,6 +1,7 @@
 //! Work that runs off the UI thread. Each worker sends its results to the
 //! app's inbox and wakes the window; `App::drain` applies them in `poll`.
 
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -12,8 +13,8 @@ use agent_history_lib::semantic::{
 };
 use agent_history_lib::{
     AgentHistory, AntigravityReader, Blocker, ConversationMeta, HistoryRoots, IndexProgress,
-    ProjectResolver, SearchHit, SearchIndex, SemanticSearch, SemanticStatus, SessionLocator,
-    SessionScope, SyncStats, TailChange, Transcript,
+    PricingBook, ProjectResolver, SearchHit, SearchIndex, SemanticSearch, SemanticStatus,
+    SessionLocator, SessionScope, SyncStats, TailChange, Transcript,
 };
 use rune::Waker;
 
@@ -54,6 +55,8 @@ pub enum Message {
         generation: u64,
         error: String,
     },
+    PricingUpdated(PricingBook),
+    PricingFailed(String),
     Child {
         call: String,
         transcript: Result<Arc<Transcript>, String>,
@@ -181,6 +184,7 @@ pub struct Workers {
     waker: Arc<OnceLock<Waker>>,
     catalog: Sender<CatalogEvent>,
     _watcher: Option<notify::RecommendedWatcher>,
+    _pricing_watcher: Option<notify::RecommendedWatcher>,
     tail_generation: Arc<AtomicU64>,
     search: Option<Sender<SearchRequest>>,
     blockers: Option<Sender<(SessionKey, ConversationMeta)>>,
@@ -189,6 +193,21 @@ pub struct Workers {
     semantic: Option<Arc<SemanticWorker>>,
     /// Whether an open Session keeps following appends after its first read.
     pub follow: bool,
+}
+
+fn is_pricing_file(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    matches!(
+        name,
+        "pricing.json"
+            | "pricing.claude.json"
+            | "pricing.codex.json"
+            | "pricing.droid.json"
+            | "pricing.opencode.json"
+            | "pricing.antigravity.json"
+    )
 }
 
 impl Workers {
@@ -217,6 +236,7 @@ impl Workers {
             } else {
                 None
             },
+            _pricing_watcher: None,
             tail_generation: Arc::new(AtomicU64::new(0)),
             search: None,
             blockers: None,
@@ -239,6 +259,72 @@ impl Workers {
 
     pub fn set_waker(&self, waker: Waker) {
         let _ = self.waker.set(waker);
+    }
+
+    /// Reloads the pricing layers after a user pricing file changes. The
+    /// directory is watched because atomic saves replace files in place.
+    pub fn watch_pricing(&mut self, user_dir: PathBuf, app_dir: Option<PathBuf>) {
+        use notify::{RecursiveMode, Watcher};
+
+        if let Err(error) = std::fs::create_dir_all(&user_dir) {
+            eprintln!(
+                "Couldn't watch pricing directory {}: {error}",
+                user_dir.display()
+            );
+            return;
+        }
+        let (changed, changes) = mpsc::channel();
+        let mut watcher =
+            match notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+                if event.is_ok_and(|event| {
+                    !event.kind.is_access()
+                        && event
+                            .paths
+                            .iter()
+                            .any(|candidate| is_pricing_file(candidate))
+                }) {
+                    let _ = changed.send(());
+                }
+            }) {
+                Ok(watcher) => watcher,
+                Err(error) => {
+                    eprintln!(
+                        "Couldn't watch pricing directory {}: {error}",
+                        user_dir.display()
+                    );
+                    return;
+                }
+            };
+        if let Err(error) = watcher.watch(&user_dir, RecursiveMode::NonRecursive) {
+            eprintln!(
+                "Couldn't watch pricing directory {}: {error}",
+                user_dir.display()
+            );
+            return;
+        }
+
+        let outbox = self.outbox();
+        thread::Builder::new()
+            .name("pricing-file".into())
+            .spawn(move || {
+                while changes.recv().is_ok() {
+                    while changes.recv_timeout(Duration::from_millis(100)).is_ok() {}
+                    match PricingBook::load(app_dir.as_deref(), &user_dir) {
+                        Ok(pricing) => {
+                            if !outbox.send(Message::PricingUpdated(pricing)) {
+                                return;
+                            }
+                        }
+                        Err(error) => {
+                            if !outbox.send(Message::PricingFailed(error)) {
+                                return;
+                            }
+                        }
+                    }
+                }
+            })
+            .expect("spawn pricing file worker");
+        self._pricing_watcher = Some(watcher);
     }
 
     pub fn outbox(&self) -> Outbox {

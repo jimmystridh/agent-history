@@ -577,6 +577,7 @@ mod tests {
             model: None,
             timestamp_ms: None,
             parts,
+            usage_records: Vec::new(),
         }
     }
 
@@ -595,6 +596,7 @@ mod tests {
                 turn(Role::Assistant, vec![text("Final assistant summary")]),
             ],
             usage: None,
+            usage_records: Vec::new(),
         };
 
         let preview = first_nonempty_text(&transcript).expect("preview");
@@ -616,6 +618,7 @@ mod tests {
         let transcript = Transcript {
             turns: vec![turn(Role::Assistant, vec![Part::ToolCall(call)])],
             usage: None,
+            usage_records: Vec::new(),
         };
 
         let (_, hidden) = render_message_lines(&transcript, false, false);

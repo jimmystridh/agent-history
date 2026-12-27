@@ -20,6 +20,12 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$release_dir/agent-history-desktop" "$app/Contents/MacOS/"
 cp "$crate_dir/assets/AppIcon.icns" "$app/Contents/Resources/"
+pricing_dir="$workspace_dir/crates/agent-history-lib/src"
+cp "$pricing_dir/pricing.json" "$app/Contents/Resources/"
+for pricing_file in "$pricing_dir"/pricing.*.json; do
+  [[ -f "$pricing_file" ]] || continue
+  cp "$pricing_file" "$app/Contents/Resources/"
+done
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

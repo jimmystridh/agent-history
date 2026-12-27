@@ -509,6 +509,18 @@ pub(crate) fn apply_session_model(session_jsonl: &Path, transcript: &mut Transcr
                 turn.model = Some(model.clone());
             }
         }
+        for record in &mut transcript.usage_records {
+            if record.model.is_none() {
+                record.model = Some(model.clone());
+            }
+        }
+        for turn in &mut transcript.turns {
+            for record in &mut turn.usage_records {
+                if record.model.is_none() {
+                    record.model = Some(model.clone());
+                }
+            }
+        }
     }
 }
 

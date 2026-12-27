@@ -8,6 +8,8 @@ use std::path::PathBuf;
 pub struct Transcript {
     pub turns: Vec<Turn>,
     pub usage: Option<TokenUsage>,
+    /// Per-response usage retained for model-specific cost estimates.
+    pub usage_records: Vec<UsageRecord>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -25,6 +27,8 @@ pub struct Turn {
     pub model: Option<String>,
     pub timestamp_ms: Option<i64>,
     pub parts: Vec<Part>,
+    /// Usage charged for this assistant response group.
+    pub usage_records: Vec<UsageRecord>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -97,11 +101,20 @@ pub struct ChildRef {
     pub file: Option<PathBuf>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize)]
 pub struct TokenUsage {
     pub input: u64,
     pub output: u64,
     pub cached: u64,
+    pub cache_write: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+pub struct UsageRecord {
+    pub model: Option<String>,
+    pub usage: TokenUsage,
+    /// Prompt size for pricing tiers that charge differently for long context.
+    pub context_tokens: Option<u64>,
 }
 
 impl Part {
@@ -203,10 +216,11 @@ impl TokenUsage {
         self.input += other.input;
         self.output += other.output;
         self.cached += other.cached;
+        self.cache_write += other.cache_write;
     }
 
     pub fn is_empty(&self) -> bool {
-        self.input == 0 && self.output == 0 && self.cached == 0
+        self.input == 0 && self.output == 0 && self.cached == 0 && self.cache_write == 0
     }
 }
 
@@ -328,6 +342,7 @@ impl TranscriptBuilder {
                 model: meta.model,
                 timestamp_ms: meta.timestamp_ms,
                 parts: vec![part],
+                usage_records: Vec::new(),
             }),
         }
     }
@@ -356,14 +371,86 @@ impl TranscriptBuilder {
     }
 
     pub fn add_usage(&mut self, usage: TokenUsage) {
+        self.add_usage_for_model(None, usage, None);
+    }
+
+    pub fn add_usage_for_model(
+        &mut self,
+        model: Option<String>,
+        usage: TokenUsage,
+        context_tokens: Option<u64>,
+    ) {
         self.transcript
             .usage
             .get_or_insert_with(TokenUsage::default)
             .add(usage);
+        if !usage.is_empty() {
+            self.transcript.usage_records.push(UsageRecord {
+                model,
+                usage,
+                context_tokens,
+            });
+        }
+    }
+
+    pub fn add_response_usage(
+        &mut self,
+        model: Option<String>,
+        usage: TokenUsage,
+        context_tokens: Option<u64>,
+    ) {
+        if usage.is_empty() {
+            return;
+        }
+        let record = UsageRecord {
+            model,
+            usage,
+            context_tokens,
+        };
+        self.transcript
+            .usage
+            .get_or_insert_with(TokenUsage::default)
+            .add(usage);
+        self.transcript.usage_records.push(record.clone());
+        if let Some(turn) = self
+            .transcript
+            .turns
+            .last_mut()
+            .filter(|turn| turn.role == Role::Assistant)
+        {
+            turn.usage_records.push(record);
+        }
+    }
+
+    pub fn clear_response_usage(&mut self) {
+        for turn in &mut self.transcript.turns {
+            turn.usage_records.clear();
+        }
     }
 
     pub fn set_usage(&mut self, usage: TokenUsage) {
         self.transcript.usage = Some(usage);
+    }
+
+    pub fn set_usage_records(&mut self, usage: TokenUsage, records: Vec<UsageRecord>) {
+        self.transcript.usage = Some(usage);
+        self.transcript.usage_records = records;
+    }
+
+    pub fn set_usage_for_model(
+        &mut self,
+        model: Option<String>,
+        usage: TokenUsage,
+        context_tokens: Option<u64>,
+    ) {
+        self.set_usage(usage);
+        if !usage.is_empty() {
+            self.transcript.usage_records.push(UsageRecord {
+                model,
+                usage,
+                context_tokens,
+            });
+        }
     }
 
     pub fn has_turns(&self) -> bool {

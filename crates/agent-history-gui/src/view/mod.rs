@@ -168,6 +168,18 @@ fn footer(s: &App, k: &'static Kit) -> El {
                 .key("token-usage"),
         );
     }
+    if let Some(cost) = open
+        .transcript
+        .as_ref()
+        .and_then(|transcript| s.pricing.estimate(open.meta.harness, transcript))
+    {
+        right = right.child(
+            text(cost.display())
+                .font(k.ty.small)
+                .color(k.c.text_faint)
+                .key("session-cost"),
+        );
+    }
     row()
         .key("footer")
         .w_full()
@@ -188,6 +200,9 @@ pub fn usage_line(usage: TokenUsage) -> String {
     ];
     if usage.cached > 0 {
         parts.push(format!("{} cached", compact(usage.cached)));
+    }
+    if usage.cache_write > 0 {
+        parts.push(format!("{} cache write", compact(usage.cache_write)));
     }
     parts.join(" · ")
 }
@@ -234,6 +249,7 @@ mod tests {
             input: 128_400,
             output: 12_100,
             cached: 0,
+            cache_write: 0,
         };
         assert_eq!(usage_line(usage), "128.4k in · 12.1k out");
         assert_eq!(compact(2_500_000), "2.5M");

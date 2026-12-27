@@ -1,13 +1,13 @@
 //! The window's state and everything that changes it.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use agent_history_lib::{
     AgentHistory, Blocker, ConversationMeta, FoundBy, Harness, HistoryRoots, IndexProgress,
-    LabelBook, Part, ProjectResolver, SearchHit, SemanticSearch, SessionOperation, SessionScope,
-    Settings, TailChange, Transcript,
+    LabelBook, Part, PricingBook, ProjectResolver, SearchHit, SemanticSearch, SessionOperation,
+    SessionScope, Settings, TailChange, Transcript,
 };
 use rune::TextEdit;
 use rune_kit::shell::PaneState;
@@ -188,6 +188,7 @@ pub struct App {
     pub workers: Workers,
     pub roots: HistoryRoots,
     pub settings: Settings,
+    pub pricing: PricingBook,
     pub demo: Option<tempfile::TempDir>,
     /// Fixed "now" for demo snapshots; real time otherwise.
     pub fixed_now_ms: Option<i64>,
@@ -251,6 +252,19 @@ impl App {
             Some(dir) => Settings::at(dir.path().join("config.json")),
             None => Settings::discover(),
         };
+        let pricing_dir = settings
+            .file()
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf();
+        let app_pricing_dir = application_pricing_dir();
+        let pricing = match PricingBook::load(app_pricing_dir.as_deref(), &pricing_dir) {
+            Ok(pricing) => pricing,
+            Err(error) => {
+                eprintln!("Couldn't read pricing files: {error}");
+                PricingBook::default()
+            }
+        };
         let section = settings.section(SETTINGS_SECTION);
         let text = |name: &str| {
             section
@@ -298,10 +312,16 @@ impl App {
             .get("labels_open")
             .and_then(Value::as_bool)
             .unwrap_or(true);
+        let mut workers =
+            Workers::start(history, &roots, scope, background, semantic_search.clone());
+        if background {
+            workers.watch_pricing(pricing_dir, app_pricing_dir);
+        }
         Self {
-            workers: Workers::start(history, &roots, scope, background, semantic_search.clone()),
+            workers,
             roots,
             settings,
+            pricing,
             demo,
             fixed_now_ms,
             scope,
@@ -487,6 +507,18 @@ impl App {
                     }
                     None => false,
                 }
+            }
+            Message::PricingUpdated(pricing) => {
+                if self.pricing == pricing {
+                    false
+                } else {
+                    self.pricing = pricing;
+                    true
+                }
+            }
+            Message::PricingFailed(error) => {
+                self.toast("Couldn't reload pricing", Some(error), true);
+                true
             }
             Message::Child { call, transcript } => {
                 let Some(open) = &mut self.open else {
@@ -1150,6 +1182,16 @@ impl App {
     pub fn run_action(&self, work: impl FnOnce(&AgentHistory) -> ActionOutcome + Send + 'static) {
         self.workers.run(work);
     }
+}
+
+fn application_pricing_dir() -> Option<PathBuf> {
+    let executable = std::env::current_exe().ok()?;
+    let macos = executable.parent()?;
+    if macos.file_name()?.to_str()? != "MacOS" {
+        return None;
+    }
+    let resources = macos.parent()?.join("Resources");
+    resources.is_dir().then_some(resources)
 }
 
 pub fn star_keys(history: &AgentHistory) -> HashSet<SessionKey> {

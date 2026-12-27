@@ -91,6 +91,16 @@ pub fn blocks(transcript: &Transcript) -> Vec<Block> {
             });
         }
         flush(&mut steps, &mut out);
+        if !turn.usage_records.is_empty() {
+            if let Some(block) = out.last_mut().filter(|block| block.turn == turn_index) {
+                let mut hasher = DefaultHasher::new();
+                block.revision.hash(&mut hasher);
+                for record in &turn.usage_records {
+                    record.hash(&mut hasher);
+                }
+                block.revision = hasher.finish();
+            }
+        }
     }
     out
 }
@@ -220,6 +230,7 @@ mod tests {
                     model: None,
                     timestamp_ms: None,
                     parts: vec![text("q")],
+                    usage_records: Vec::new(),
                 },
                 Turn {
                     key: "a".into(),
@@ -227,9 +238,11 @@ mod tests {
                     model: None,
                     timestamp_ms: None,
                     parts,
+                    usage_records: Vec::new(),
                 },
             ],
             usage: None,
+            usage_records: Vec::new(),
         }
     }
 
