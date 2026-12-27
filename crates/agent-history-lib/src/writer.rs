@@ -1,9 +1,11 @@
+use serde_json::Value;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 
 use crate::error::{HistoryError, Result};
 use crate::paths::{archive_root_dir, compute_relative_path, encode_path_to_dir_name};
+use crate::replace::write_like;
 
 /// Result of a session action, containing the paths involved.
 #[derive(Debug, Clone)]
@@ -80,33 +82,11 @@ pub fn rename_session(file: &Path, new_summary: &str) -> Result<SessionAction> {
         return Err(HistoryError::SessionNotFound(file.to_path_buf()));
     }
 
-    let parent = file.parent().unwrap_or_else(|| Path::new("."));
-    let temp_uuid = generate_uuid();
-    let temp_path = parent.join(format!(".rename-{}.tmp", temp_uuid));
-
-    {
-        let source = File::open(file)?;
-        let reader = BufReader::new(source);
-        let mut dest = File::create(&temp_path)?;
-
-        let summary_json = serde_json::json!({
-            "type": "summary",
-            "summary": new_summary
-        });
-        writeln!(dest, "{}", summary_json)?;
-
-        for line in reader.lines() {
-            let line = line?;
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
-                if v.get("type").and_then(|x| x.as_str()) == Some("summary") {
-                    continue;
-                }
-            }
-            writeln!(dest, "{}", line)?;
-        }
-    }
-
-    fs::rename(&temp_path, file)?;
+    let summary = serde_json::json!({
+        "type": "summary",
+        "summary": new_summary
+    });
+    rewrite_session(file, file, &summary, |line| has_type(line, "summary"))?;
 
     Ok(SessionAction {
         original_path: file.to_path_buf(),
@@ -130,100 +110,65 @@ pub fn repath_session(file: &Path, new_cwd: &str, projects_dir: &Path) -> Result
         .file_name()
         .ok_or_else(|| HistoryError::InvalidPath(file.to_path_buf()))?;
 
-    let new_dir_name = encode_path_to_dir_name(new_cwd);
-    let new_dir = projects_dir.join(&new_dir_name);
-
+    let new_dir = projects_dir.join(encode_path_to_dir_name(new_cwd));
     fs::create_dir_all(&new_dir)?;
-
-    let new_file_path = new_dir.join(file_name);
-
-    if new_file_path.exists() && new_file_path != file {
-        return Err(HistoryError::DestinationExists(new_file_path));
+    let new_path = new_dir.join(file_name);
+    let moves = new_path != file;
+    if moves && new_path.exists() {
+        return Err(HistoryError::DestinationExists(new_path));
     }
 
-    if new_file_path == file {
-        // Only update metadata, don't move file
-        let parent = file.parent().unwrap_or_else(|| Path::new("."));
-        let temp_uuid = generate_uuid();
-        let temp_path = parent.join(format!(".repath-{}.tmp", temp_uuid));
-
-        {
-            let source = File::open(file)?;
-            let reader = BufReader::new(source);
-            let mut dest = File::create(&temp_path)?;
-
-            let metadata_json = serde_json::json!({
-                "type": "metadata",
-                "cwd": new_cwd
-            });
-            writeln!(dest, "{}", metadata_json)?;
-
-            for line in reader.lines() {
-                let line = line?;
-                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
-                    if v.get("type").and_then(|x| x.as_str()) == Some("metadata") {
-                        if let Some(obj) = v.as_object() {
-                            let has_only_path_fields = obj.keys().all(|k| {
-                                matches!(k.as_str(), "type" | "cwd" | "workspace" | "path")
-                            });
-                            if has_only_path_fields {
-                                continue;
-                            }
-                        }
-                    }
-                }
-                writeln!(dest, "{}", line)?;
-            }
-        }
-
-        fs::rename(&temp_path, file)?;
-
-        Ok(SessionAction {
-            original_path: file.to_path_buf(),
-            new_path: file.to_path_buf(),
-        })
-    } else {
-        // Move file to new directory with updated metadata
-        let temp_uuid = generate_uuid();
-        let temp_path = new_dir.join(format!(".repath-{}.tmp", temp_uuid));
-
-        {
-            let source = File::open(file)?;
-            let reader = BufReader::new(source);
-            let mut dest = File::create(&temp_path)?;
-
-            let metadata_json = serde_json::json!({
-                "type": "metadata",
-                "cwd": new_cwd
-            });
-            writeln!(dest, "{}", metadata_json)?;
-
-            for line in reader.lines() {
-                let line = line?;
-                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
-                    if v.get("type").and_then(|x| x.as_str()) == Some("metadata") {
-                        if let Some(obj) = v.as_object() {
-                            let has_only_path_fields = obj.keys().all(|k| {
-                                matches!(k.as_str(), "type" | "cwd" | "workspace" | "path")
-                            });
-                            if has_only_path_fields {
-                                continue;
-                            }
-                        }
-                    }
-                }
-                writeln!(dest, "{}", line)?;
-            }
-        }
-
-        fs::rename(&temp_path, &new_file_path)?;
+    let metadata = serde_json::json!({
+        "type": "metadata",
+        "cwd": new_cwd
+    });
+    rewrite_session(file, &new_path, &metadata, only_records_path)?;
+    if moves {
         fs::remove_file(file)?;
-
-        Ok(SessionAction {
-            original_path: file.to_path_buf(),
-            new_path: new_file_path,
-        })
     }
+
+    Ok(SessionAction {
+        original_path: file.to_path_buf(),
+        new_path,
+    })
+}
+
+/// Writes `target` as `first_line` followed by the lines of `source`, without
+/// the ones that `is_replaced` picks. The others are kept byte for byte.
+fn rewrite_session(
+    source: &Path,
+    target: &Path,
+    first_line: &Value,
+    is_replaced: impl Fn(&Value) -> bool,
+) -> Result<()> {
+    let mut reader = BufReader::new(File::open(source)?);
+    write_like(source, target, |out| {
+        writeln!(out, "{first_line}")?;
+        let mut line = Vec::new();
+        while reader.read_until(b'\n', &mut line)? > 0 {
+            if !serde_json::from_slice(&line).is_ok_and(|value| is_replaced(&value)) {
+                out.write_all(&line)?;
+                if !line.ends_with(b"\n") {
+                    out.write_all(b"\n")?;
+                }
+            }
+            line.clear();
+        }
+        Ok(())
+    })
+}
+
+fn has_type(line: &Value, kind: &str) -> bool {
+    line.get("type").and_then(Value::as_str) == Some(kind)
+}
+
+fn only_records_path(line: &Value) -> bool {
+    has_type(line, "metadata")
+        && line.as_object().is_some_and(|fields| {
+            fields
+                .keys()
+                .all(|key| matches!(key.as_str(), "type" | "cwd" | "workspace" | "path"))
+        })
 }
 
 /// Duplicate a session file with a new UUID and marked as a copy.
@@ -246,10 +191,8 @@ pub fn duplicate_session(file: &Path, original_summary: Option<&str>) -> Result<
         .and_then(|s| s.to_str())
         .unwrap_or("unknown");
 
-    {
-        let mut source = File::open(file)?;
-        let mut dest = File::create(&new_path)?;
-
+    let mut source = File::open(file)?;
+    write_like(file, &new_path, |dest| {
         let new_summary = match original_summary {
             Some(s) if !s.is_empty() => format!("(Copy) {}", s),
             _ => format!("(Copy) {}", original_id),
@@ -261,7 +204,7 @@ pub fn duplicate_session(file: &Path, original_summary: Option<&str>) -> Result<
         });
         writeln!(dest, "{}", summary_json)?;
 
-        std::io::copy(&mut source, &mut dest)?;
+        std::io::copy(&mut source, dest)?;
 
         let dup_msg = serde_json::json!({
             "type": "assistant",
@@ -271,7 +214,8 @@ pub fn duplicate_session(file: &Path, original_summary: Option<&str>) -> Result<
             }
         });
         writeln!(dest, "{}", dup_msg)?;
-    }
+        Ok(())
+    })?;
 
     Ok(SessionAction {
         original_path: file.to_path_buf(),
@@ -313,6 +257,43 @@ mod tests {
         assert!(new_content.contains("New summary"));
         assert!(!new_content.contains("Old summary"));
         assert!(new_content.contains("Hello"));
+    }
+
+    #[test]
+    fn rename_keeps_unreadable_lines_byte_for_byte() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("s.jsonl");
+        fs::write(&path, b"{\"type\":\"user\"}\r\n\xff\xfe\n{\"cut\": ").unwrap();
+
+        rename_session(&path, "New").unwrap();
+
+        let kept = fs::read(&path).unwrap();
+        let (_, rest) = kept.split_at(kept.iter().position(|b| *b == b'\n').unwrap() + 1);
+        assert_eq!(rest, b"{\"type\":\"user\"}\r\n\xff\xfe\n{\"cut\": \n");
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1, "nothing left");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rewritten_and_copied_sessions_stay_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let tmp = TempDir::new().unwrap();
+        let projects = tmp.path().join("projects");
+        let here = projects.join(encode_path_to_dir_name("/here"));
+        fs::create_dir_all(&here).unwrap();
+        let path = create_test_session(&here, "s", "{\"type\":\"user\"}\n");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+
+        rename_session(&path, "New").unwrap();
+        assert_eq!(mode(&path), 0o600);
+        repath_session(&path, "/here", &projects).unwrap();
+        assert_eq!(mode(&path), 0o600);
+        let copy = duplicate_session(&path, None).unwrap().new_path;
+        assert_eq!(mode(&copy), 0o600);
+        let moved = repath_session(&path, "/there", &projects).unwrap().new_path;
+        assert_eq!(mode(&moved), 0o600);
+        assert!(!path.exists());
     }
 
     #[test]

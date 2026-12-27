@@ -1,18 +1,27 @@
 use std::io::BufRead;
 
 /// Lines of a JSONL stream, replacing invalid UTF-8 instead of failing: one
-/// corrupt byte must not hide a whole Session.
-pub(crate) fn lossy_lines<R: BufRead>(mut reader: R) -> impl Iterator<Item = String> {
+/// corrupt byte must not hide a whole Session. Ends at a read error.
+pub(crate) fn lossy_lines<R: BufRead>(reader: R) -> impl Iterator<Item = String> {
+    try_lossy_lines(reader).map_while(std::io::Result::ok)
+}
+
+/// `lossy_lines` for callers that must not take a read error for the end of
+/// the file.
+pub(crate) fn try_lossy_lines<R: BufRead>(
+    mut reader: R,
+) -> impl Iterator<Item = std::io::Result<String>> {
     let mut buf = Vec::new();
     std::iter::from_fn(move || {
         buf.clear();
         match reader.read_until(b'\n', &mut buf) {
-            Ok(0) | Err(_) => None,
+            Ok(0) => None,
+            Err(error) => Some(Err(error)),
             Ok(_) => {
                 while buf.last().is_some_and(|b| *b == b'\n' || *b == b'\r') {
                     buf.pop();
                 }
-                Some(String::from_utf8_lossy(&buf).into_owned())
+                Some(Ok(String::from_utf8_lossy(&buf).into_owned()))
             }
         }
     })

@@ -15,7 +15,8 @@ use std::path::{Path, PathBuf};
 
 use crate::codex_store::{existing_rollout, open_state_db, CodexHome};
 use crate::error::{HistoryError, Result};
-use crate::formatting::lossy_lines;
+use crate::formatting::try_lossy_lines;
+use crate::replace::write_like;
 
 pub struct CodexWriter {
     home: CodexHome,
@@ -301,9 +302,7 @@ impl CodexWriter {
                     ));
                 }
                 let backup = self.backup(thread, &rollout)?;
-                let staged = rollout.with_extension("jsonl.agent-history-tmp");
-                rewrite_rollout(&rollout, &staged, |line| with_new_cwd(line, new_cwd))?;
-                fs::rename(&staged, &rollout)?;
+                rewrite_rollout(&rollout, &rollout, |line| with_new_cwd(line, new_cwd))?;
                 rewritten.push((backup, rollout));
                 update_one(
                     &tx,
@@ -449,28 +448,22 @@ fn undo_moves(moves: &[(PathBuf, PathBuf)]) {
 }
 
 fn restore_rollout(from: &Path, to: &Path) -> Result<()> {
-    let staged = to.with_extension("jsonl.agent-history-tmp");
-    if from.extension().is_some_and(|ext| ext == "zst") {
-        let mut decoder = zstd::Decoder::new(File::open(from)?)?;
-        let mut out = File::create(&staged)?;
-        std::io::copy(&mut decoder, &mut out)?;
-        out.sync_all()?;
-    } else {
-        fs::copy(from, &staged)?;
-    }
-    fs::rename(&staged, to)?;
-    Ok(())
+    let mut rollout = crate::codex_store::rollout_lines(from)?;
+    write_like(from, to, |out| {
+        std::io::copy(&mut rollout, out)?;
+        Ok(())
+    })
 }
 
-/// Writes `target` from `source` line by line through `map`, then syncs it.
+/// Writes `target` from `source` line by line through `map`.
 fn rewrite_rollout(source: &Path, target: &Path, map: impl Fn(&str) -> String) -> Result<()> {
     let reader = crate::codex_store::rollout_lines(source)?;
-    let mut out = File::create(target)?;
-    for line in lossy_lines(reader) {
-        writeln!(out, "{}", map(&line))?;
-    }
-    out.sync_all()?;
-    Ok(())
+    write_like(source, target, |out| {
+        for line in try_lossy_lines(reader) {
+            writeln!(out, "{}", map(&line?))?;
+        }
+        Ok(())
+    })
 }
 
 /// A rollout line with its recorded Working directory replaced, or the line
@@ -677,6 +670,22 @@ mod tests {
         assert_eq!(row.name.as_deref(), Some("Orig (copy)"));
         assert_eq!(row.cwd, "/old");
         assert_eq!(read_threads(&f.home).expect("rows").len(), 2);
+    }
+
+    #[test]
+    fn a_rollout_that_cannot_be_read_to_its_end_is_not_cut_short() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let source = temp.path().join("rollout.jsonl.zst");
+        let lines: String = (0..20_000).map(|n| format!("{{\"n\":{n}}}\n")).collect();
+        let packed = zstd::encode_all(lines.as_bytes(), 0).expect("compress");
+        fs::write(&source, &packed[..packed.len() / 2]).expect("write half");
+        let target = temp.path().join("rollout.jsonl");
+        fs::write(&target, "as it was").expect("write target");
+
+        assert!(rewrite_rollout(&source, &target, str::to_string).is_err());
+        assert!(restore_rollout(&source, &target).is_err());
+        assert_eq!(fs::read_to_string(&target).expect("target"), "as it was");
+        assert_eq!(fs::read_dir(temp.path()).expect("list").count(), 2);
     }
 
     #[test]

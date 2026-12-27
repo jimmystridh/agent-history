@@ -39,6 +39,7 @@ crates/agent-history-lib/src/
   opencode.rs              OpenCode SQLite
   antigravity*.rs          Antigravity reader, protobuf decoding, annotations, writes (ADR 0005)
   writer.rs paths.rs       Claude Code mutations and archive paths
+  replace.rs               Replacing a history file whole, with its permissions kept
   transfer.rs              Copying a Session into another Harness's format
   search.rs                FTS5 trigram index (ADR 0004)
   semantic/                Opt-in local embeddings (ADR 0006)

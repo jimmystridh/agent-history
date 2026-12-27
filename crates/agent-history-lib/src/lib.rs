@@ -46,6 +46,7 @@ pub mod paths;
 pub mod preview;
 pub mod project;
 pub mod reader;
+mod replace;
 pub mod resume;
 pub mod search;
 pub mod semantic;
