@@ -28,6 +28,13 @@ fn xdg_dir(variable: &str, fallback: &[&str]) -> PathBuf {
     base.join("agent-history")
 }
 
+pub(crate) fn harness_home(variable: &str, default: &str) -> PathBuf {
+    std::env::var_os(variable)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(default))
+}
+
 /// Returns the archive directory path for the given projects directory.
 /// The archive directory is a sibling of the projects directory named "projects-archive".
 pub fn archive_root_dir(projects_dir: &Path) -> PathBuf {

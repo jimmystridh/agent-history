@@ -187,6 +187,7 @@ dependencies = [
  "tempfile",
  "thiserror 1.0.69",
  "tokenizers",
+ "toml_edit",
  "ureq 2.12.1",
  "uuid",
  "walkdir",

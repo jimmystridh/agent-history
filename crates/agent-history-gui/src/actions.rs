@@ -2,8 +2,7 @@
 //! the Session's Harness supports the operation.
 
 use agent_history_lib::{
-    copy_session, export_html, open_in_claude_desktop, Destination, ResumeCommand,
-    SessionOperation, SessionScope, TransferRoots,
+    export_html, open_in_claude_desktop, Destination, ResumeCommand, SessionOperation, SessionScope,
 };
 use rune::{PopupAnchor, PopupItem, PopupMenu, TextEdit, Tx};
 
@@ -278,16 +277,9 @@ pub fn perform(s: &mut App, key: &SessionKey, action: &str, tx: &mut Tx) {
                 }
             } else if let Some(setting) = action.strip_prefix("transfer:") {
                 if let Some(target) = Destination::from_setting(setting) {
-                    let roots = TransferRoots::from(&s.roots);
                     let hands_to_desktop_app = s.demo.is_none();
                     run(s, move |history| {
-                        let result =
-                            history
-                                .get_transcript_for(&meta.locator())
-                                .and_then(|transcript| {
-                                    copy_session(&meta, &transcript, target, &roots)
-                                });
-                        let done = match result {
+                        let done = match history.copy_session(&meta, target) {
                             Ok(done) => done,
                             Err(error) => return failure("Couldn't copy", error.to_string()),
                         };

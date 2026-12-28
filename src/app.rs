@@ -194,10 +194,6 @@ impl App {
         self.session_source().history()
     }
 
-    pub(crate) fn roots(&self) -> &HistoryRoots {
-        &self.roots
-    }
-
     /// Whether copies into the Claude desktop app are handed to the real
     /// app, which a demo's made-up history must not be.
     pub(crate) fn hands_copies_to_desktop_app(&self) -> bool {

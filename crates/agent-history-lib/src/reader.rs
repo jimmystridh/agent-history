@@ -162,8 +162,7 @@ pub struct ChatReader {
 
 impl ChatReader {
     pub fn new() -> Self {
-        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from(""));
-        let projects = home.join(".claude").join("projects");
+        let projects = crate::paths::harness_home("CLAUDE_CONFIG_DIR", ".claude").join("projects");
         Self::with_projects_dir(projects)
     }
 

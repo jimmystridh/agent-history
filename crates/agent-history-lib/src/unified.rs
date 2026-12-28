@@ -35,6 +35,9 @@ impl HistoryRoots {
     pub fn discover() -> Self {
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from(""));
         Self {
+            claude_projects: crate::paths::harness_home("CLAUDE_CONFIG_DIR", ".claude")
+                .join("projects"),
+            codex_home: CodexHome::discover().root().to_owned(),
             data_dir: crate::paths::data_dir(),
             claude_desktop: dirs::config_dir()
                 .map(|config| config.join("Claude"))

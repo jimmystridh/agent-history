@@ -1,12 +1,17 @@
+mod from_claude;
+mod from_codex;
+#[cfg(test)]
+mod native_tests;
+mod to_codex;
+
 use chrono::{SecondsFormat, TimeZone, Utc};
 use serde_json::{json, Value};
-use std::fs::{self, File};
-use std::io::Write;
+use std::fs;
+use std::io::{BufRead, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use crate::claude_desktop::resume_link;
-use crate::codex_store::CodexHome;
-use crate::codex_write::{register_thread, NewThread};
+use crate::codex_store::{rollout_lines, CodexHome};
 use crate::error::{HistoryError, Result};
 use crate::formatting::single_line;
 use crate::harness::Harness;
@@ -129,6 +134,28 @@ impl Destination {
     }
 }
 
+impl crate::AgentHistory {
+    /// Read native records directly when crossing between Claude Code and Codex.
+    /// Only other copies need a rendered Transcript.
+    pub fn copy_session(
+        &self,
+        meta: &ConversationMeta,
+        destination: Destination,
+    ) -> Result<TransferResult> {
+        let roots = TransferRoots {
+            claude_projects_dir: self.claude_projects_dir().to_owned(),
+            codex_sessions_dir: self.codex_reader().home().sessions_dir(),
+            droid_sessions_dir: self.factory_reader().sessions_root().to_owned(),
+            claude_desktop_dir: self.claude_desktop().root().to_owned(),
+        };
+        copy_with(meta, destination, &roots, || {
+            Ok(entries_from_transcript(
+                &self.get_transcript_for(&meta.locator())?,
+            ))
+        })
+    }
+}
+
 /// Copies `meta` to `destination` as a new Session. A copy into the desktop
 /// app is a Claude Code copy plus the link that hands it to the app
 /// ([`TransferResult::desktop_link`]), which the caller opens.
@@ -137,6 +164,17 @@ pub fn copy_session(
     transcript: &Transcript,
     destination: Destination,
     roots: &TransferRoots,
+) -> Result<TransferResult> {
+    copy_with(meta, destination, roots, || {
+        Ok(entries_from_transcript(transcript))
+    })
+}
+
+fn copy_with(
+    meta: &ConversationMeta,
+    destination: Destination,
+    roots: &TransferRoots,
+    fallback: impl FnOnce() -> Result<Vec<Entry>>,
 ) -> Result<TransferResult> {
     if Destination::of(meta) == Some(destination) {
         return Err(HistoryError::InvalidTransfer(format!(
@@ -154,7 +192,7 @@ pub fn copy_session(
             "the Claude desktop app needs the session's folder, and it isn't there".into(),
         ));
     }
-    let mut result = write_copy(meta, transcript, destination.harness(), roots)?;
+    let mut result = write_copy(meta, destination.harness(), roots, fallback)?;
     if destination == Destination::ClaudeDesktop {
         result.desktop_link = Some(resume_link(&result.new_id));
     }
@@ -202,14 +240,16 @@ pub fn transfer_session_with_roots(
             target_harness.label()
         )));
     }
-    write_copy(meta, transcript, target_harness, roots)
+    write_copy(meta, target_harness, roots, || {
+        Ok(entries_from_transcript(transcript))
+    })
 }
 
 fn write_copy(
     meta: &ConversationMeta,
-    transcript: &Transcript,
     target_harness: Harness,
     roots: &TransferRoots,
+    fallback: impl FnOnce() -> Result<Vec<Entry>>,
 ) -> Result<TransferResult> {
     if matches!(target_harness, Harness::Opencode | Harness::Antigravity) {
         return Err(HistoryError::InvalidTransfer(format!(
@@ -218,52 +258,82 @@ fn write_copy(
         )));
     }
 
-    let messages = entries_from_transcript(transcript);
-    let messages = messages.as_slice();
-    if messages.is_empty() {
-        return Err(HistoryError::InvalidTransfer(
-            "cannot transfer a session with no messages".to_string(),
-        ));
-    }
-
     let new_id = generate_uuid();
-    let cwd = meta.path.as_deref().unwrap_or("agent-history-transfer");
+    let fallback_cwd;
+    let cwd = match meta.path.as_deref().filter(|path| !path.is_empty()) {
+        Some(path) => path,
+        None => {
+            fallback_cwd = std::env::current_dir()?;
+            fallback_cwd
+                .to_str()
+                .ok_or_else(|| HistoryError::InvalidPath(fallback_cwd.clone()))?
+        }
+    };
     let created_ms = meta
         .created_at
         .unwrap_or_else(|| Utc::now().timestamp_millis());
-    let summary = transfer_summary(meta, messages);
     let new_path = target_path(&new_id, cwd, created_ms, target_harness, roots)?;
-
-    if let Some(parent) = new_path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    if new_path.exists() {
-        return Err(HistoryError::DestinationExists(new_path));
-    }
-
-    let mut file = File::create(&new_path)?;
-    let written = match target_harness {
-        Harness::Claude => write_claude_jsonl(&mut file, &new_id, cwd, created_ms, messages),
-        Harness::Codex => write_codex_jsonl(&mut file, &new_id, cwd, created_ms, messages),
-        Harness::Droid => {
-            write_droid_jsonl(&mut file, &new_id, cwd, created_ms, &summary, messages)
+    let dir = new_path
+        .parent()
+        .ok_or_else(|| HistoryError::InvalidPath(new_path.clone()))?;
+    fs::create_dir_all(dir)?;
+    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+    let mut out = BufWriter::new(temp.as_file_mut());
+    let home = CodexHome::at(
+        roots
+            .codex_sessions_dir
+            .parent()
+            .unwrap_or(Path::new(""))
+            .to_owned(),
+    );
+    let mut index = None;
+    let message_count = match (meta.harness, target_harness) {
+        (Harness::Codex, Harness::Claude) if meta.file.try_exists()? => {
+            from_codex::convert(&mut out, meta, &new_id, cwd, created_ms, &home)?
         }
-        Harness::Opencode | Harness::Antigravity => {
-            unreachable!("SQLite-backed targets are rejected above")
+        (_, Harness::Codex) => {
+            let mut writer = to_codex::Rollout::new(&mut out, &home, &new_id, cwd, created_ms)?;
+            if meta.harness == Harness::Claude && meta.file.try_exists()? {
+                from_claude::convert(&mut writer, meta, created_ms)?;
+            } else {
+                writer.transcript(fallback()?, created_ms)?;
+            }
+            let info = writer.finish()?;
+            let count = info.count;
+            index = Some(info);
+            count
         }
+        (_, Harness::Claude | Harness::Droid) => {
+            let messages = fallback()?;
+            if target_harness == Harness::Claude {
+                write_claude_jsonl(&mut out, &new_id, cwd, created_ms, &messages)?;
+            } else {
+                let summary = transfer_summary(meta, &messages);
+                write_droid_jsonl(&mut out, &new_id, cwd, created_ms, &summary, &messages)?;
+            }
+            messages.len()
+        }
+        (_, Harness::Opencode | Harness::Antigravity) => unreachable!("unsupported target"),
+    };
+    if message_count == 0 {
+        return Err(HistoryError::InvalidTransfer(
+            "cannot transfer a session with no messages".into(),
+        ));
     }
-    .and_then(|()| {
-        if target_harness != Harness::Codex {
-            return Ok(());
+    out.flush()?;
+    drop(out);
+    temp.persist_noclobber(&new_path).map_err(|e| {
+        if e.error.kind() == std::io::ErrorKind::AlreadyExists {
+            HistoryError::DestinationExists(new_path.clone())
+        } else {
+            HistoryError::Io(e.error)
         }
-        list_in_codex(
-            meta, &new_id, &new_path, cwd, created_ms, &summary, messages, roots,
-        )
-    });
-    if let Err(error) = written {
-        drop(file);
-        let _ = fs::remove_file(&new_path);
-        return Err(error);
+    })?;
+    if let Some(info) = index {
+        if let Err(error) = info.register(&home, meta, &new_path) {
+            fs::remove_file(&new_path)?;
+            return Err(error);
+        }
     }
 
     Ok(TransferResult {
@@ -273,50 +343,9 @@ fn write_copy(
         target_harness,
         original_path: meta.file.clone(),
         new_path,
-        message_count: messages.len(),
+        message_count,
         desktop_link: None,
     })
-}
-
-/// Codex's apps list threads from its state database, which Codex fills in
-/// only when it resumes a thread; a copy is added there straight away. A
-/// Codex that has never run has no database yet and finds the rollout itself.
-#[allow(clippy::too_many_arguments)]
-fn list_in_codex(
-    meta: &ConversationMeta,
-    new_id: &str,
-    rollout: &Path,
-    cwd: &str,
-    created_ms: i64,
-    summary: &str,
-    messages: &[Entry],
-    roots: &TransferRoots,
-) -> Result<()> {
-    let Some(home) = roots.codex_sessions_dir.parent().map(Path::to_path_buf) else {
-        return Ok(());
-    };
-    let home = CodexHome::at(home);
-    if !home.state_db().exists() {
-        return Ok(());
-    }
-    let first_user_message = messages
-        .iter()
-        .find(|message| message.role == Role::User)
-        .map(|message| message.content.as_str())
-        .unwrap_or(summary);
-    let title = meta.title().map(|title| single_line(title, 120));
-    register_thread(
-        &home,
-        &NewThread {
-            id: new_id,
-            rollout,
-            cwd,
-            title: title.as_deref().unwrap_or(summary),
-            first_user_message,
-            created_ms,
-            updated_ms: message_time(created_ms, messages.len()),
-        },
-    )
 }
 
 fn target_path(
@@ -353,7 +382,7 @@ fn target_path(
 }
 
 fn write_claude_jsonl(
-    file: &mut File,
+    file: &mut dyn Write,
     new_id: &str,
     cwd: &str,
     created_ms: i64,
@@ -386,160 +415,54 @@ fn write_claude_jsonl(
     Ok(())
 }
 
-fn write_codex_jsonl(
-    file: &mut File,
-    new_id: &str,
-    cwd: &str,
-    created_ms: i64,
-    messages: &[Entry],
-) -> Result<()> {
-    // Codex resolves `codex resume <id>` against its `threads` SQLite index,
-    // which it populates by deserializing this `session_meta` record. A partial
-    // payload fails to parse and yields a degenerate (unresumable) thread row,
-    // so we emit the full schema Codex expects.
-    write_line(
-        file,
-        json!({
-            "timestamp": iso_timestamp(created_ms),
-            "type": "session_meta",
-            "payload": {
-                "id": new_id,
-                "timestamp": iso_timestamp(created_ms),
-                "cwd": cwd,
-                "originator": "codex_cli_rs",
-                "cli_version": CODEX_SESSION_CLI_VERSION,
-                "source": "cli",
-                "thread_source": "user",
-                "model_provider": "openai",
-                "git": null
+fn records(path: &Path) -> Result<impl Iterator<Item = Result<Value>>> {
+    let reader = rollout_lines(path)?;
+    let path = path.to_owned();
+    Ok(reader.lines().enumerate().filter_map(move |(i, line)| {
+        let parse = |line: String| -> Result<Value> {
+            let at = || format!("{} line {}", path.display(), i + 1);
+            let record: Value = serde_json::from_str(&line)
+                .map_err(|e| HistoryError::InvalidTransfer(format!("{}: {e}", at())))?;
+            if !record.is_object() {
+                return Err(HistoryError::InvalidTransfer(format!(
+                    "{}: expected a JSON object",
+                    at()
+                )));
             }
-        }),
-    )?;
-
-    // The model reads `response_item`s; Codex's apps draw the conversation,
-    // and its thread lists find it, from the turn events next to them.
-    let mut turn: Option<CodexTurn> = None;
-    for (index, message) in messages.iter().enumerate() {
-        let at = message_time(created_ms, index);
-        let role = role_name(message.role);
-        if message.role == Role::User || turn.is_none() {
-            if let Some(done) = turn.take() {
-                done.complete(file, at)?;
-            }
-            let started = CodexTurn::start(at);
-            write_line(file, started.started_event())?;
-            turn = Some(started);
-        }
-        let item = |content_type: &str| {
-            json!({
-                "timestamp": iso_timestamp(at),
-                "type": "response_item",
-                "payload": {
-                    "type": "message",
-                    "role": role,
-                    "content": [{ "type": content_type, "text": message.content }]
-                }
-            })
+            Ok(record)
         };
-        let event = |payload: Value| json!({ "timestamp": iso_timestamp(at), "type": "event_msg", "payload": payload });
-        match message.role {
-            Role::User => {
-                write_line(file, item("input_text"))?;
-                write_line(
-                    file,
-                    event(json!({
-                        "type": "user_message",
-                        "message": message.content,
-                        "images": [],
-                        "local_images": [],
-                        "audio": [],
-                        "local_audio": [],
-                        "text_elements": []
-                    })),
-                )?;
-            }
-            Role::Assistant => {
-                write_line(
-                    file,
-                    event(json!({
-                        "type": "agent_message",
-                        "message": message.content,
-                        "phase": "final_answer",
-                        "memory_citation": null
-                    })),
-                )?;
-                write_line(file, item("output_text"))?;
-                if let Some(turn) = turn.as_mut() {
-                    turn.last_agent_message = Some(message.content.clone());
-                }
-            }
+        match line {
+            Ok(line) if line.trim().is_empty() => None,
+            Ok(line) => Some(parse(line)),
+            Err(e) => Some(Err(e.into())),
         }
-    }
-    if let Some(done) = turn {
-        done.complete(file, message_time(created_ms, messages.len()))?;
-    }
-    Ok(())
+    }))
 }
 
-/// One user turn in a Codex rollout, bracketed by the events Codex writes.
-struct CodexTurn {
-    id: String,
-    started_ms: i64,
-    last_agent_message: Option<String>,
-}
+const CLAUDE_ENTRY_FIELDS: &[&str] = &[
+    "type",
+    "message",
+    "content",
+    "subtype",
+    "level",
+    "isMeta",
+    "isCompactSummary",
+    "isApiErrorMessage",
+    "toolUseResult",
+    "cwd",
+    "gitBranch",
+];
 
-impl CodexTurn {
-    fn start(started_ms: i64) -> Self {
-        Self {
-            id: uuid::Uuid::now_v7().to_string(),
-            started_ms,
-            last_agent_message: None,
-        }
-    }
-
-    fn started_event(&self) -> Value {
-        json!({
-            "timestamp": iso_timestamp(self.started_ms),
-            "type": "event_msg",
-            "payload": {
-                "type": "task_started",
-                "turn_attribution": {
-                    "turn_id": self.id,
-                    "turn_trigger": "user",
-                    "parent_turn_id": null,
-                    "initiating_agent_path": null,
-                    "root_turn_id": self.id
-                },
-                "turn_id": self.id,
-                "root_turn_id": self.id,
-                "started_at": self.started_ms / 1000,
-                "collaboration_mode_kind": "default"
-            }
-        })
-    }
-
-    fn complete(self, file: &mut File, completed_ms: i64) -> Result<()> {
-        write_line(
-            file,
-            json!({
-                "timestamp": iso_timestamp(completed_ms),
-                "type": "event_msg",
-                "payload": {
-                    "type": "task_complete",
-                    "root_turn_id": self.id,
-                    "turn_id": self.id,
-                    "last_agent_message": self.last_agent_message,
-                    "started_at": self.started_ms / 1000,
-                    "completed_at": completed_ms / 1000,
-                    "duration_ms": completed_ms - self.started_ms
-                }
-            }),
-        )
-    }
+fn record_time(record: &Value, fallback: i64) -> String {
+    record["timestamp"]
+        .as_str()
+        .filter(|s| chrono::DateTime::parse_from_rfc3339(s).is_ok())
+        .map(str::to_owned)
+        .unwrap_or_else(|| iso_timestamp(crate::reader::line_timestamp(record).unwrap_or(fallback)))
 }
 
 fn write_droid_jsonl(
-    file: &mut File,
+    file: &mut dyn Write,
     new_id: &str,
     cwd: &str,
     created_ms: i64,
@@ -623,8 +546,7 @@ fn claude_message_body(message: &Entry, role: &str, uuid: &str) -> Value {
     }
 }
 
-/// The target Harness cannot represent the source's Tool calls, so a
-/// transferred Session carries each one as assistant text with its output.
+/// Text fallback for formats without a native converter and in-memory Transcripts.
 #[derive(Debug, Clone)]
 struct Entry {
     role: Role,
@@ -664,8 +586,9 @@ fn role_name(role: Role) -> &'static str {
     }
 }
 
-fn write_line(file: &mut File, value: serde_json::Value) -> Result<()> {
-    writeln!(file, "{}", value)?;
+fn write_line(file: &mut dyn Write, value: serde_json::Value) -> Result<()> {
+    serde_json::to_writer(&mut *file, &value)?;
+    file.write_all(b"\n")?;
     Ok(())
 }
 
@@ -726,7 +649,7 @@ mod tests {
         builder.finish()
     }
 
-    fn texts(transcript: &Transcript) -> Vec<(Role, String)> {
+    pub(super) fn texts(transcript: &Transcript) -> Vec<(Role, String)> {
         transcript
             .turns
             .iter()

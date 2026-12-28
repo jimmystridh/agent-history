@@ -24,6 +24,7 @@ pub(crate) struct CodexHeader {
 
 #[derive(Debug, Clone)]
 pub(crate) struct CodexParser {
+    copied: TranscriptBuilder,
     items: TranscriptBuilder,
     legacy: TranscriptBuilder,
     header: CodexHeader,
@@ -35,6 +36,7 @@ pub(crate) struct CodexParser {
 impl CodexParser {
     pub fn new() -> Self {
         Self {
+            copied: TranscriptBuilder::new(),
             items: TranscriptBuilder::new(),
             legacy: TranscriptBuilder::new(),
             header: CodexHeader::default(),
@@ -76,7 +78,9 @@ impl CodexParser {
                 }
             }
             ("event_msg", "token_count") => self.read_token_count(payload),
-            ("response_item", _) => self.read_response_item(payload_type, payload, timestamp_ms),
+            ("response_item", _) => {
+                self.read_response_item(payload_type, payload, timestamp_ms, v.get("agent_history"))
+            }
             _ => {}
         }
     }
@@ -95,7 +99,15 @@ impl CodexParser {
         if let Some(usage) = self.usage {
             builder.set_usage(usage);
         }
-        (self.header, builder.finish())
+        let mut transcript = builder.finish();
+        // A resumed copy can start with our response items and end with
+        // Codex's structured events. Only the latter have item_completed records.
+        if self.copied.has_turns() {
+            let mut prefix = self.copied.finish().turns;
+            prefix.append(&mut transcript.turns);
+            transcript.turns = prefix;
+        }
+        (self.header, transcript)
     }
 
     fn meta(&self, role: Role, timestamp_ms: Option<i64>) -> TurnMeta {
@@ -294,7 +306,13 @@ impl CodexParser {
         }
     }
 
-    fn read_response_item(&mut self, payload_type: &str, p: &Value, timestamp_ms: Option<i64>) {
+    fn read_response_item(
+        &mut self,
+        payload_type: &str,
+        p: &Value,
+        timestamp_ms: Option<i64>,
+        origin: Option<&Value>,
+    ) {
         let text = |key: &str| p.get(key).and_then(Value::as_str).unwrap_or("");
         let key = p
             .get("call_id")
@@ -302,7 +320,14 @@ impl CodexParser {
             .and_then(Value::as_str)
             .map(String::from)
             .unwrap_or_else(|| format!("line-{}", self.line_no));
-        let assistant = self.meta(Role::Assistant, timestamp_ms);
+        let mut assistant = self.meta(Role::Assistant, timestamp_ms);
+        let user = self.meta(Role::User, timestamp_ms);
+        let builder = if let Some(origin) = origin {
+            assistant.model = origin["model"].as_str().map(String::from);
+            &mut self.copied
+        } else {
+            &mut self.legacy
+        };
 
         match payload_type {
             "message" => {
@@ -312,18 +337,17 @@ impl CodexParser {
                     _ => return,
                 };
                 let body = content_text(p.get("content"));
-                let meta = self.meta(role, timestamp_ms);
                 if role == Role::User {
-                    push_user_record(&mut self.legacy, &key, &key, meta, assistant, &body);
+                    push_user_record(builder, &key, &key, user, assistant, &body);
                     return;
                 }
                 if body.trim().is_empty() {
                     return;
                 }
-                self.legacy.push(
+                builder.push(
                     &key,
                     role,
-                    meta,
+                    assistant,
                     Part::Text {
                         key: key.clone(),
                         text: body,
@@ -333,7 +357,7 @@ impl CodexParser {
             "reasoning" => {
                 let body = strings_or_texts(p.get("summary"));
                 if !body.trim().is_empty() {
-                    self.legacy.push(
+                    builder.push(
                         &key,
                         Role::Assistant,
                         assistant,
@@ -347,8 +371,7 @@ impl CodexParser {
             "function_call" => {
                 let input = serde_json::from_str::<Value>(text("arguments")).unwrap_or(Value::Null);
                 let call = ToolCall::new(&key, text("name"), input);
-                self.legacy
-                    .push(&key, Role::Assistant, assistant, Part::ToolCall(call));
+                builder.push(&key, Role::Assistant, assistant, Part::ToolCall(call));
             }
             "custom_tool_call" => {
                 let raw = text("input");
@@ -369,14 +392,12 @@ impl CodexParser {
                         ToolCall::new(&key, name, json!({"command": command}))
                     }
                 };
-                self.legacy
-                    .push(&key, Role::Assistant, assistant, Part::ToolCall(call));
+                builder.push(&key, Role::Assistant, assistant, Part::ToolCall(call));
             }
             "local_shell_call" => {
                 let command = command_string(p.get("action").and_then(|a| a.get("command")));
                 let call = ToolCall::new(&key, "local_shell", json!({"command": command}));
-                self.legacy
-                    .push(&key, Role::Assistant, assistant, Part::ToolCall(call));
+                builder.push(&key, Role::Assistant, assistant, Part::ToolCall(call));
             }
             "web_search_call" => {
                 let query = p
@@ -387,13 +408,15 @@ impl CodexParser {
                 let mut call = ToolCall::new(&key, "web_search", json!({"query": query}))
                     .with_kind(ToolKind::Search);
                 call.finish(None, false);
-                self.legacy
-                    .push(&key, Role::Assistant, assistant, Part::ToolCall(call));
+                builder.push(&key, Role::Assistant, assistant, Part::ToolCall(call));
             }
             "function_call_output" | "custom_tool_call_output" => {
                 let (output, failed) = call_output(p.get("output"));
-                if let Some(call) = self.legacy.tool_call_mut(&key) {
-                    call.finish(Some(output), failed);
+                if let Some(call) = builder.tool_call_mut(&key) {
+                    call.finish(
+                        Some(output),
+                        failed || origin.is_some_and(|v| v["tool_error"] == true),
+                    );
                 }
             }
             _ => {}
@@ -432,7 +455,7 @@ fn push_user_record(
     }
 }
 
-fn content_text(content: Option<&Value>) -> String {
+pub(crate) fn content_text(content: Option<&Value>) -> String {
     match content {
         Some(Value::String(s)) => s.clone(),
         Some(Value::Array(items)) => items

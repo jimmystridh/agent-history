@@ -1,6 +1,5 @@
 use agent_history_lib::{
-    copy_session, open_in_claude_desktop, AgentHistory, ConversationMeta, Destination, Harness,
-    TransferRoots,
+    open_in_claude_desktop, AgentHistory, ConversationMeta, Destination, Harness,
 };
 use anyhow::{anyhow, Result};
 use clap::{Args, ValueEnum};
@@ -47,13 +46,7 @@ pub fn execute(
     args: &TransferArgs,
 ) -> Result<TransferOutput> {
     let source = find_source_session(history, filter, args)?;
-    let messages = history.get_transcript_for(&source.locator())?;
-    let result = copy_session(
-        &source,
-        &messages,
-        args.to.into(),
-        &TransferRoots::discover(),
-    )?;
+    let result = history.copy_session(&source, args.to.into())?;
 
     Ok(TransferOutput {
         action: "Transferred".to_string(),
@@ -86,9 +79,13 @@ fn find_source_session(
         .find(|meta| meta.id == args.id)
         .or_else(|| {
             args.archived
-                .then(|| history.find_archived_by_id(&args.id))
+                .then(|| {
+                    history
+                        .list_archived_sessions(filter)
+                        .into_iter()
+                        .find(|meta| meta.id == args.id)
+                })
                 .flatten()
-                .filter(|meta| filter.is_none_or(|harness| harness == meta.harness))
         })
         .ok_or_else(|| {
             let archive_hint = if args.archived {

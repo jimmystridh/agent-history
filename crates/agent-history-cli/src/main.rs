@@ -81,6 +81,7 @@ enum Commands {
     Export(export::ExportArgs),
 
     /// Copy a session into another harness's history format
+    #[command(visible_alias = "convert")]
     Transfer(transfer::TransferArgs),
 
     /// Rename a session (update summary) (Claude Code, Codex, Antigravity)

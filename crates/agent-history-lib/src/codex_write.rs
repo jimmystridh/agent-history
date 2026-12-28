@@ -40,6 +40,14 @@ pub struct NewThread<'a> {
 /// its own, so its apps list it: the preview they filter on, the CLI as its
 /// source, and the sandbox and approval settings of the latest thread.
 pub fn register_thread(home: &CodexHome, thread: &NewThread) -> Result<()> {
+    register_thread_with_provider(home, thread, "openai")
+}
+
+pub(crate) fn register_thread_with_provider(
+    home: &CodexHome,
+    thread: &NewThread,
+    provider: &str,
+) -> Result<()> {
     use rusqlite::types::Value as Sql;
 
     let mut conn = open_state_db(home, true)?;
@@ -71,7 +79,7 @@ pub fn register_thread(home: &CodexHome, thread: &NewThread) -> Result<()> {
         ("recency_at", Sql::Integer(thread.updated_ms / 1000)),
         ("recency_at_ms", Sql::Integer(thread.updated_ms)),
         ("source", text("cli")),
-        ("model_provider", text("openai")),
+        ("model_provider", text(provider)),
         ("cwd", text(thread.cwd)),
         ("title", text(thread.title)),
         ("sandbox_policy", text(&sandbox)),

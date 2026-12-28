@@ -2,13 +2,13 @@
 
 Where each Harness keeps its history, what agent-history reads and writes, and how the undocumented parts were worked out. None of these formats is a public API: they were learned by reading real installs (read-only) and the tools' own binaries. When a Harness updates and something breaks, start here.
 
-All paths are below `$HOME`. Every root can be pointed elsewhere through `HistoryRoots` (the fixture home in `fixtures.rs` does exactly that).
+All paths are below `$HOME` by default. Discovery uses `CLAUDE_CONFIG_DIR` and `CODEX_HOME` when set. Explicit `HistoryRoots` such as the fixture home in `fixtures.rs` stay independent of these variables.
 
 ## Claude Code
 
 | What | Where |
 |---|---|
-| Sessions | `.claude/projects/<encoded cwd>/<session id>.jsonl`; the encoded cwd is the path with `/` and `.` turned into `-` |
+| Sessions | `.claude/projects/<encoded cwd>/<session id>.jsonl`, with characters outside ASCII letters and digits replaced by `-` |
 | Sub-agents | `.claude/projects/<encoded cwd>/<session id>/subagents/agent-<id>.jsonl`; also recognised by a `sessionId` starting with `agent-` |
 | Archive (ours) | `.claude/projects-archive/…`, mirroring `projects/` (Claude Code has no archive of its own) |
 
@@ -52,6 +52,14 @@ The app lives in `Library/Application Support/Claude/`. It keeps its own list of
   Copies into Codex therefore write both (`transfer.rs`).
 - **Mutations** (`codex_write.rs`, ADR 0003): rename, archive/unarchive (move the rollout plus `threads.archived`), duplicate and repath, each with the five safeguards. A thread whose writer lock is held is refused, with "Open in Codex: close it there to archive"; that is the common case for anyone who leaves Codex terminals open. Backups go to `~/.local/share/agent-history/backups/codex/<id>/<timestamp>.jsonl`.
 - Resume: `codex resume <id>`.
+
+### Copies between Claude Code and Codex
+
+`AgentHistory::copy_session` reads native records for these copies. It follows Claude's parent chain and the inherited prefix of a Codex fork, including compressed archives. Display events can appear on either side of a Codex response item. The converter prefers the response and uses the events for messages or activity missing from the rollout.
+
+The new JSONL records carry `agent_history` metadata for the trip back. A Claude message split across several response items travels on the first item, with continuation markers on the rest. A Codex response item travels with its Claude entry. The destination gets fresh session and parent-chain IDs. A client that rewrites the file and drops unknown metadata can limit what a later copy restores.
+
+Copies into Codex use the active profile's `model_provider`, then the top-level setting, then `openai`. The rollout header and thread row agree. A failed conversion discards the temporary file, and a failed database registration removes the new rollout.
 
 ## Factory Droid
 

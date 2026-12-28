@@ -61,11 +61,7 @@ pub struct CodexHome {
 
 impl CodexHome {
     pub fn discover() -> Self {
-        Self::at(
-            dirs::home_dir()
-                .unwrap_or_else(|| PathBuf::from(""))
-                .join(".codex"),
-        )
+        Self::at(crate::paths::harness_home("CODEX_HOME", ".codex"))
     }
 
     pub fn at(root: PathBuf) -> Self {

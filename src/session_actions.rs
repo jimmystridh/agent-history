@@ -1,6 +1,4 @@
-use agent_history_lib::{
-    copy_session, open_in_claude_desktop, ConversationMeta, Destination, SessionKind, TransferRoots,
-};
+use agent_history_lib::{open_in_claude_desktop, ConversationMeta, Destination, SessionKind};
 use anyhow::{anyhow, Result};
 use std::path::PathBuf;
 use std::time::Instant;
@@ -58,14 +56,8 @@ pub(crate) fn duplicate_selected_session(app: &mut App) -> Result<()> {
 
 pub(crate) fn transfer_selected_session(app: &mut App, destination: Destination) -> Result<()> {
     let selected_row = selected_conversation(app, "transfer")?;
-    let messages = app
-        .load_messages_for_row(&selected_row)
-        .ok_or_else(|| anyhow!("Failed to load selected session messages"))?;
     let meta = meta_from_row(&selected_row, app.is_viewing_archive());
-    let roots = TransferRoots::from(app.roots());
-
-    let result = copy_session(&meta, &messages, destination, &roots)
-        .map_err(|error| anyhow!("{}", error))?;
+    let result = app.history().copy_session(&meta, destination)?;
     let new_row = RowItem {
         id: result.new_id.clone(),
         harness: result.target_harness,

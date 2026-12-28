@@ -259,8 +259,12 @@ ah resume <session-id> --print
 ah export <session-id> --open
 ah export <session-id> --out ~/Desktop
 
-# Copy a Claude Code session into Codex history format
+# Copy between Claude Code and Codex, with a new session ID
 ah transfer <session-id> --to codex
+ah transfer <session-id> --to claude
+
+# Copy from archived Codex history without restoring the source
+ah -H codex convert <session-id> --archived --to claude
 
 # Copy a session into the Claude desktop app's Code tab, which opens it there
 # (or --to claude for Claude Code's terminal history; the two keep separate lists)
@@ -282,9 +286,23 @@ ah duplicate <session-id>
 ah repath <session-id> /path/to/project
 ```
 
-Transfer targets currently supported by `ah transfer` are `claude`,
-`claude-desktop`, `codex` and `droid`. OpenCode and Antigravity can be used as sources, but writing into
-them is not supported because their history is stored in SQLite.
+`ah transfer` (alias `ah convert`), the TUI's `t` picker and the desktop app's
+**Copy to** menu leave the original in place. Resume the new ID from its
+working directory with `claude --resume <new-id>` or `codex resume <new-id>`.
+
+Copies between Claude Code and Codex follow the active conversation branch
+and preserve timestamps, text, inline images, tool arguments, call IDs and
+results. The copy keeps provider-specific data such as signed thinking blocks,
+opaque reasoning and compaction checkpoints in local metadata for a return
+trip. Codex developer messages become historical notes in Claude Code.
+The destination uses its own tools, permissions and model settings.
+
+The default history locations respect `CLAUDE_CONFIG_DIR` and `CODEX_HOME`.
+When a session has no recorded working directory, the copy uses the current
+directory. The Claude desktop app requires an existing session folder.
+
+The available destinations are `claude`, `claude-desktop`, `codex` and `droid`.
+Other transfers use a text transcript. OpenCode and Antigravity are sources only.
 
 Use `ah --help` or `ah <command> --help` for the full command surface.
 
