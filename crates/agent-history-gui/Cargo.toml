@@ -20,6 +20,7 @@ rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "140be4
 chrono = "0.4"
 dirs = "5.0"
 notify = "6"
+serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tempfile = "3.12"
 

@@ -22,7 +22,7 @@ const HEAD_BYTES: u64 = 96 * 1024;
 /// The last timestamp is looked for in at most this much of a file's end.
 const TAIL_BYTES: u64 = 64 * 1024;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SessionPreview {
     /// Claude Code's latest `custom-title`, else its latest `ai-title`. Both
     /// are appended as the Session goes, so a rename shows up at the end.

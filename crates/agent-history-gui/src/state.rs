@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use agent_history_lib::{
     AgentHistory, Blocker, ConversationMeta, FoundBy, Harness, HistoryRoots, IndexProgress,
-    LabelBook, Part, ProjectResolver, SearchHit, SemanticSearch, SessionOperation, SessionScope,
-    Settings, TailChange, Transcript,
+    LabelBook, Part, SearchHit, SemanticSearch, SessionOperation, SessionScope, Settings,
+    TailChange, Transcript,
 };
 use rune::TextEdit;
 use rune_kit::shell::PaneState;
@@ -358,7 +358,7 @@ impl App {
     pub fn load_now(&mut self) {
         let entries = catalog::load(
             self.history(),
-            &ProjectResolver::new(),
+            &catalog::Projects::default(),
             &mut catalog::PreviewCache::default(),
             self.scope,
         );
@@ -385,7 +385,7 @@ impl App {
     pub fn reload_catalog_now(&mut self) {
         let entries = catalog::load(
             self.history(),
-            &ProjectResolver::new(),
+            &catalog::Projects::default(),
             &mut catalog::PreviewCache::default(),
             self.scope,
         );

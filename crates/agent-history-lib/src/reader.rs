@@ -15,7 +15,7 @@ use crate::transcript::Transcript;
 
 static HOME_DIR: Lazy<Option<PathBuf>> = Lazy::new(dirs::home_dir);
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ConversationMeta {
     pub id: String,
     pub harness: Harness,
@@ -157,7 +157,7 @@ pub fn short_path(p: &str) -> String {
 
 pub struct ChatReader {
     projects_root: PathBuf,
-    heads: HeadCache<ConversationMeta>,
+    pub(crate) heads: HeadCache<ConversationMeta>,
 }
 
 impl ChatReader {
@@ -179,9 +179,6 @@ impl ChatReader {
 
     pub fn list_conversations(&self) -> Result<Vec<ConversationMeta>> {
         let projects = self.projects_root.clone();
-        if !projects.exists() {
-            return Ok(vec![]);
-        }
         let files = WalkDir::new(&projects)
             .max_depth(2)
             .into_iter()
@@ -296,15 +293,8 @@ fn read_conversation_head(path: &Path) -> Option<ConversationMeta> {
             let mut cwd = None;
             let mut created_at = None;
             let mut has_conversation_data = false;
-            let mut line_count = 0usize;
 
-            for line_str in reader.lines().map_while(std::result::Result::ok) {
-                line_count += 1;
-                // Listing only needs the head of the file; full previews
-                // are loaded lazily by the first-message worker.
-                if line_count > 50 {
-                    break;
-                }
+            for line_str in reader.lines().take(50).map_while(std::result::Result::ok) {
                 if let Ok(v) = serde_json::from_str::<Value>(&line_str) {
                     if v.get("message").is_some()
                         || v.get("role").is_some()

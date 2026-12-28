@@ -7,8 +7,9 @@ use crate::claude_desktop::ClaudeDesktop;
 use crate::codex::CodexReader;
 use crate::codex_store::CodexHome;
 use crate::error::{HistoryError, Result};
-use crate::factory::FactoryReader;
+use crate::factory::{FactoryReader, SessionHead};
 use crate::harness::Harness;
+use crate::head_cache::FileStamp;
 use crate::opencode::OpenCodeReader;
 use crate::paths::archive_root_dir;
 use crate::reader::{ChatReader, ConversationMeta};
@@ -70,6 +71,14 @@ impl HistoryRoots {
             .join("Application Support")
             .join("Claude")
     }
+}
+
+/// Positive file lookups only. Preserve Droid parent links so that a restored
+/// listing can still discover orphaned children and hide rejoined ones.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct ListingHeads {
+    claude: Vec<(FileStamp, ConversationMeta)>,
+    droid: Vec<(FileStamp, SessionHead)>,
 }
 
 /// Aggregates session history from Claude Code, Codex, Droid, OpenCode and
@@ -153,6 +162,34 @@ impl AgentHistory {
 
     pub fn claude_desktop(&self) -> &ClaudeDesktop {
         &self.claude_desktop
+    }
+
+    /// Includes changes to Child Sessions that have no sidebar preview.
+    pub fn listing_heads_changed(&self) -> bool {
+        self.claude.heads.changed() || self.factory.heads.changed()
+    }
+
+    /// Take a snapshot for the next desktop launch. Re-read unusually long
+    /// titles and summaries from the source instead of storing or truncating them.
+    pub fn listing_heads(&self) -> ListingHeads {
+        fn bounded(meta: &ConversationMeta) -> bool {
+            [&meta.summary, &meta.custom_title]
+                .into_iter()
+                .flatten()
+                .all(|text| text.chars().nth(240).is_none())
+        }
+        let mut claude = self.claude.heads.snapshot();
+        let mut droid = self.factory.heads.snapshot();
+        claude.retain(|(_, meta)| bounded(meta));
+        droid.retain(|(_, (meta, _))| bounded(meta));
+        ListingHeads { claude, droid }
+    }
+
+    /// Seed the in-memory caches. Listing still checks each path, length and
+    /// timestamp and reapplies current desktop titles and parent relationships.
+    pub fn seed_listing_heads(&self, heads: ListingHeads) {
+        self.claude.heads.seed(heads.claude, |meta| &meta.file);
+        self.factory.heads.seed(heads.droid, |(meta, _)| &meta.file);
     }
 
     /// List sessions from all harnesses, optionally filtered to one harness.

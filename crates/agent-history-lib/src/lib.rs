@@ -101,7 +101,7 @@ pub use transfer::{
     copy_session, transfer_session, transfer_session_with_roots, Destination, TransferResult,
     TransferRoots,
 };
-pub use unified::{AgentHistory, HistoryRoots};
+pub use unified::{AgentHistory, HistoryRoots, ListingHeads};
 pub use writer::{
     archive_session, duplicate_session, generate_uuid, rename_session, repath_session,
     unarchive_session, SessionAction,

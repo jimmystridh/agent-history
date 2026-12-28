@@ -119,7 +119,7 @@ Quit the running app first (`pkill -f "Agent History.app/Contents/MacOS"`). The 
 - **The UI thread never does I/O that can take long.** Listing, blocker checks (is the Session open elsewhere?), search, embedding and actions run in `workers.rs` threads and report back as `Message`s.
 - **Live tail must not flicker** (see the spec's "Live tail" rules): keep Part keys stable, and append rather than rebuild.
 - **agent-history's own files:**
-  - Data lives in `~/.local/share/agent-history/`: `search.sqlite`, `semantic.sqlite`, `models/`, `stars.json`, `labels.json` and `backups/`.
+  - Data lives in `~/.local/share/agent-history/`: `catalog-v1.json` (disposable desktop cache), `search.sqlite`, `semantic.sqlite`, `models/`, `stars.json`, `labels.json` and `backups/`.
   - Settings live in `~/.config/agent-history/config.json`, with the desktop app's view state under `"desktop"`.
   - Write both by re-reading, merging and replacing atomically: the TUI, `ah` and the app may run at once.
 

@@ -12,8 +12,8 @@ use agent_history_lib::semantic::{
 };
 use agent_history_lib::{
     AgentHistory, AntigravityReader, Blocker, ConversationMeta, HistoryRoots, IndexProgress,
-    ProjectResolver, SearchHit, SearchIndex, SemanticSearch, SemanticStatus, SessionLocator,
-    SessionScope, SyncStats, TailChange, Transcript,
+    SearchHit, SearchIndex, SemanticSearch, SemanticStatus, SessionLocator, SessionScope,
+    SyncStats, TailChange, Transcript,
 };
 use rune::Waker;
 
@@ -179,7 +179,7 @@ pub struct Workers {
     outbox: Outbox,
     pub inbox: Receiver<Message>,
     waker: Arc<OnceLock<Waker>>,
-    catalog: Sender<CatalogEvent>,
+    catalog: Arc<Sender<CatalogEvent>>,
     _watcher: Option<notify::RecommendedWatcher>,
     tail_generation: Arc<AtomicU64>,
     search: Option<Sender<SearchRequest>>,
@@ -211,7 +211,7 @@ impl Workers {
             outbox,
             inbox,
             waker,
-            catalog: catalog.clone(),
+            catalog: Arc::new(catalog.clone()),
             _watcher: if background {
                 watch(roots, catalog)
             } else {
@@ -226,8 +226,8 @@ impl Workers {
             follow: true,
         };
         if background {
-            workers.spawn_catalog(scope, catalog_requests);
-            workers.spawn_index();
+            let first_listing = workers.spawn_catalog(scope, catalog_requests);
+            workers.spawn_index(scope, first_listing);
             if semantic.status() != SemanticStatus::Unavailable {
                 workers.spawn_semantic(semantic);
             }
@@ -250,19 +250,39 @@ impl Workers {
         let _ = self.catalog.send(CatalogEvent::Scope(scope));
     }
 
-    fn spawn_catalog(&self, initial: SessionScope, events: Receiver<CatalogEvent>) {
+    fn spawn_catalog(
+        &self,
+        initial: SessionScope,
+        events: Receiver<CatalogEvent>,
+    ) -> Receiver<Vec<ConversationMeta>> {
         let history = self.history.clone();
         let outbox = self.outbox();
+        let changes = Arc::downgrade(&self.catalog);
+        let (send, first_listing) = mpsc::channel();
         thread::Builder::new()
             .name("catalog".into())
             .spawn(move || {
-                let resolver = ProjectResolver::new();
-                let mut previews = catalog::PreviewCache::default();
+                let resolver = catalog::Projects::background(move || {
+                    if let Some(changes) = changes.upgrade() {
+                        let _ = changes.send(CatalogEvent::Changed);
+                    }
+                });
+                let mut live = catalog::PreviewCache::restore(&history);
+                let mut archive = catalog::PreviewCache::default();
+                let mut send = Some(send);
+                let mut last_save = None::<Instant>;
                 let mut scope = initial;
                 let mut changed_since: Option<Instant> = None;
                 loop {
                     let loaded_at = Instant::now();
-                    let entries = catalog::load(&history, &resolver, &mut previews, scope);
+                    let previews = match scope {
+                        SessionScope::Live => &mut live,
+                        SessionScope::Archive => &mut archive,
+                    };
+                    let entries = catalog::load(&history, &resolver, previews, scope);
+                    if let Some(send) = send.take() {
+                        let _ = send.send(entries.iter().map(|e| e.meta.clone()).collect());
+                    }
                     let stars = crate::state::star_keys(&history);
                     let labels = history.labels().read();
                     let min_interval =
@@ -274,6 +294,12 @@ impl Workers {
                         labels,
                     }) {
                         return;
+                    }
+                    if scope == SessionScope::Live
+                        && last_save.is_none_or(|t| t.elapsed() >= CATALOG_FALLBACK)
+                    {
+                        let _ = live.save(&history);
+                        last_save = Some(Instant::now());
                     }
                     changed_since = changed_since.filter(|at| *at > loaded_at);
                     loop {
@@ -296,6 +322,7 @@ impl Workers {
                 }
             })
             .expect("spawn catalog worker");
+        first_listing
     }
 
     /// Drops the search index and builds it again from the whole history.
@@ -305,7 +332,11 @@ impl Workers {
         }
     }
 
-    fn spawn_index(&mut self) {
+    fn spawn_index(
+        &mut self,
+        initial: SessionScope,
+        first_listing: Receiver<Vec<ConversationMeta>>,
+    ) {
         let (rebuild, rebuilds) = mpsc::channel::<()>();
         self.rebuild = Some(rebuild);
         let history = self.history.clone();
@@ -322,9 +353,21 @@ impl Workers {
                     }
                 };
                 *shared.lock().unwrap() = Some(index.clone());
+                let Ok(listing) = first_listing.recv() else {
+                    return;
+                };
+                let mut first = Some(listing);
                 loop {
-                    let mut sessions = history.list_sessions(None);
-                    sessions.extend(history.list_archived_sessions(None));
+                    let mut list = |scope| {
+                        if scope == initial {
+                            if let Some(listing) = first.take() {
+                                return listing;
+                            }
+                        }
+                        history.list_sessions_in_scope(scope, None)
+                    };
+                    let mut sessions = list(SessionScope::Live);
+                    sessions.extend(list(SessionScope::Archive));
                     let mut last_progress = Instant::now();
                     let result = index.sync(&history, &sessions, |progress| {
                         if last_progress.elapsed() > Duration::from_millis(200) {
@@ -639,4 +682,64 @@ fn watch(
         let _ = watcher.watch(&directory, RecursiveMode::NonRecursive);
     }
     Some(watcher)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn initial_index_includes_both_scopes_whichever_opens_first() {
+        for initial in [SessionScope::Live, SessionScope::Archive] {
+            let home = tempfile::tempdir().unwrap();
+            let roots = HistoryRoots::under_home(home.path());
+            for (root, id) in [
+                (roots.claude_projects.clone(), "live"),
+                (
+                    agent_history_lib::archive_root_dir(&roots.claude_projects),
+                    "archive",
+                ),
+            ] {
+                std::fs::create_dir_all(&root).unwrap();
+                let record =
+                    serde_json::json!({"type":"user","message":{"role":"user","content":id}});
+                std::fs::write(root.join(format!("{id}.jsonl")), record.to_string()).unwrap();
+            }
+            let history = Arc::new(AgentHistory::with_roots(roots.clone()));
+            let workers = Workers::start(
+                history,
+                &roots,
+                initial,
+                true,
+                SemanticSearch::new(&roots.data_dir),
+            );
+            let mut catalog_ready = false;
+            let mut index_ready = false;
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !(catalog_ready && index_ready) {
+                match workers
+                    .inbox
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .unwrap()
+                {
+                    Message::Catalog { scope, entries, .. } => {
+                        assert_eq!(scope, initial);
+                        assert_eq!(entries.len(), 1);
+                        let expected = if scope == SessionScope::Live {
+                            "live"
+                        } else {
+                            "archive"
+                        };
+                        assert_eq!(entries[0].meta.id, expected);
+                        catalog_ready = true;
+                    }
+                    Message::IndexReady(result) => {
+                        assert_eq!(result.unwrap().indexed, 2);
+                        index_ready = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
 }
