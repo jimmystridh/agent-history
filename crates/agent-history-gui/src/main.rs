@@ -13,6 +13,7 @@ mod semantic;
 mod shortcuts;
 mod state;
 mod view;
+mod visual;
 mod workers;
 
 use std::time::Duration;

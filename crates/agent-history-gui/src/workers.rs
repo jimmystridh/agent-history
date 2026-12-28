@@ -39,6 +39,7 @@ const SEMANTIC_INTERVAL: Duration = Duration::from_secs(120);
 const SEARCH_HITS: usize = 50;
 
 pub enum Message {
+    Picture(u64, std::path::PathBuf, Option<crate::visual::Bitmap>),
     Activity(std::collections::HashMap<SessionKey, agent_history_lib::Activity>),
     Catalog {
         scope: SessionScope,

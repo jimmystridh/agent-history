@@ -11,6 +11,7 @@ use crate::state::{App, ChildState, IndexStatus};
 type Scene = (&'static str, fn(&mut App));
 
 pub const SCENES: &[Scene] = &[
+    ("visual-reply", visual_reply),
     ("project-picker", |s| {
         if let Some(entry) = s.selected_entry() {
             let path = entry.project_key().into_owned();
@@ -81,6 +82,51 @@ pub const SCENES: &[Scene] = &[
 ];
 
 /// Labels on a few Sessions, as someone using them would have.
+fn visual_reply(s: &mut App) {
+    use agent_history_lib::{Part, Role, Transcript, Turn};
+    open(s, "Fix flaky webhook");
+    let Some(open) = s.open.as_mut() else {
+        return;
+    };
+    let mut t = Transcript::default();
+    for (role, body) in [
+        (
+            Role::User,
+            "Show me the delivery path and compare test durations.",
+        ),
+        (
+            Role::Assistant,
+            r#"Each event is verified before it reaches the queue.
+
+```mermaid
+flowchart LR
+Webhook --> Verify --> Queue --> Deliver
+```
+
+```visual
+{"title":"Test duration · milliseconds","bars":[["Before",840],["Fixed clock",260],["Parallel",145]]}
+```
+
+The fixed clock removed the longest wait."#,
+        ),
+    ] {
+        let key = format!("visual-{role:?}");
+        t.turns.push(Turn {
+            key: key.clone(),
+            role,
+            timestamp_ms: Some(crate::DEMO_NOW_MS),
+            model: None,
+            parts: vec![Part::Text {
+                key,
+                text: body.to_string(),
+            }],
+        });
+    }
+    open.generation = 0;
+    open.blocks = crate::blocks::blocks(&t);
+    open.transcript = Some(std::sync::Arc::new(t));
+}
+
 fn label_demo(s: &mut App) {
     let labelled = [
         ("Fix flaky webhook", &["bug", "ci"][..]),

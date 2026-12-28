@@ -80,6 +80,7 @@ pub enum ChildState {
 pub struct OpenSession {
     pub key: SessionKey,
     pub meta: ConversationMeta,
+    pub pictures: crate::visual::Pictures,
     pub generation: u64,
     pub transcript: Option<Arc<Transcript>>,
     pub blocks: Vec<Block>,
@@ -438,6 +439,13 @@ impl App {
 
     fn apply(&mut self, message: Message) -> bool {
         match message {
+            Message::Picture(generation, path, bitmap) => {
+                let Some(open) = self.open.as_mut().filter(|o| o.generation == generation) else {
+                    return false;
+                };
+                open.pictures.finish(path, bitmap);
+                true
+            }
             Message::Activity(activity) => {
                 self.activity = activity;
                 true
@@ -765,6 +773,7 @@ impl App {
         self.open = Some(OpenSession {
             key: key.clone(),
             meta,
+            pictures: Default::default(),
             generation,
             transcript: None,
             blocks: Vec::new(),
