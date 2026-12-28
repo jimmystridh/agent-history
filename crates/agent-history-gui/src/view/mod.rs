@@ -4,6 +4,7 @@
 mod glyphs;
 pub mod labels;
 mod overlays;
+pub mod projects;
 pub mod sidebar;
 pub mod transcript;
 
@@ -49,6 +50,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .reduced_motion(cx.is_reduced_motion())
         .build(k);
     overlays::palette(s, k, &mut layer);
+    projects::projects(s, k, &mut layer);
     overlays::dialog(s, k, &mut layer);
     labels::picker(s, k, &mut layer);
     overlays::toasts(s, k, &mut layer);
@@ -59,6 +61,7 @@ fn toolbar(s: &App, k: &'static Kit) -> Toolbar {
     let Some(entry) = s.selected_entry() else {
         return Toolbar::new().title("Agent History");
     };
+    let project = entry.project_key().into_owned();
     let title = row()
         .key("breadcrumb")
         .gap(6.0)
@@ -67,7 +70,14 @@ fn toolbar(s: &App, k: &'static Kit) -> Toolbar {
         .child(
             text(entry.project.name())
                 .font(k.ty.ui)
-                .color(k.c.text_muted),
+                .color(k.c.text_muted)
+                .key("filter-current-project")
+                .truncate()
+                .role("button")
+                .label("Show only this project")
+                .help("Show only this project")
+                .cursor(rune::Cursor::Pointer)
+                .on_press(move |s: &mut App| s.filter_project(Some(project.clone()))),
         )
         .child(text("/").font(k.ty.ui).color(k.c.text_faint))
         .child(

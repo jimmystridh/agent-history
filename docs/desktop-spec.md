@@ -38,6 +38,7 @@ Decisions from the design interview that are not recorded as ADRs. Terms are def
 ## Window layout
 
 - **Sidebar**: search field (⌘K), Harness filter (All · Claude · Codex · Droid · OpenCode · Antigravity), mode toggle:
+  - The folder button filters by Project in both sidebar views and ⌘K search. Search by name or path, pin Projects to put them first, and press Return to select. Click the Project in the Session header to narrow to it. Clear with × or All projects. The choice and pins persist independently of Session Stars.
   - *By Project*: collapsible Projects ordered by most recent Session, Top-level Sessions beneath.
   - *By Date* ("Recent"): flat list with Today / Yesterday / This week / Earlier headers, Project name as a muted second line. A "Sort by" picker switches between last activity (Updated) and start time (Created); the choice applies to ordering, date headers and row times, and is remembered.
   - Row: name, Harness glyph, relative time, Live Session status (Working, Waiting for input, Idle or Open). A background worker checks Claude Code process records, Codex writer locks and recent events, and Antigravity activity every three seconds. Droid and OpenCode use a 30-second activity estimate. A filled star before the time on Starred rows. An **Archived** entry at the bottom switches to the archive scope.

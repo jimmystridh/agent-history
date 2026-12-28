@@ -120,6 +120,7 @@ mod scenes_match_their_goldens {
         };
     }
 
+    scene!(project_picker, "project-picker");
     scene!(projects, "projects");
     scene!(recent, "recent");
     scene!(recent_created, "recent-created");

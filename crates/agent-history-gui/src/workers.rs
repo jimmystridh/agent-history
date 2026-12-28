@@ -85,6 +85,7 @@ pub enum Message {
 
 pub struct SearchRequest {
     pub query: String,
+    pub scope: Option<std::collections::HashSet<SessionKey>>,
     /// Asks for the Sessions closest in meaning to this one instead.
     pub similar_to: Option<SessionKey>,
     /// Sessions to read for matches in Tool call output, most relevant
@@ -458,13 +459,23 @@ impl Workers {
                                     embedder,
                                 },
                             );
+                            let keep = |harness, id: &str| {
+                                request.scope.as_ref().is_none_or(|keys| {
+                                    keys.contains(&SessionKey {
+                                        harness,
+                                        id: id.into(),
+                                    })
+                                })
+                            };
                             semantic::hybrid::search(
                                 &index,
                                 meaning,
                                 &request.query,
                                 SearchMode::Both,
                                 SEARCH_HITS,
-                                None,
+                                request.scope.as_ref().map(|_| {
+                                    &keep as &dyn Fn(agent_history_lib::Harness, &str) -> bool
+                                }),
                             )
                             .unwrap_or_default()
                         }

@@ -11,6 +11,15 @@ use crate::state::{App, ChildState, IndexStatus};
 type Scene = (&'static str, fn(&mut App));
 
 pub const SCENES: &[Scene] = &[
+    ("project-picker", |s| {
+        if let Some(entry) = s.selected_entry() {
+            let path = entry.project_key().into_owned();
+            s.pinned_projects.insert(path);
+        }
+        let mut edit = rune::TextEdit::new("");
+        edit.focused = true;
+        s.project_picker = Some(crate::state::ProjectPicker { edit, selected: 0 });
+    }),
     ("projects", |_| {}),
     ("recent", |s| s.set_mode(SidebarMode::ByDate)),
     ("recent-created", |s| {

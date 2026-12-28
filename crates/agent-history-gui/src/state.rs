@@ -121,6 +121,11 @@ pub struct PaletteHit {
     pub by_meaning: bool,
 }
 
+pub struct ProjectPicker {
+    pub edit: TextEdit,
+    pub selected: usize,
+}
+
 pub struct Palette {
     pub edit: TextEdit,
     pub hits: Vec<PaletteHit>,
@@ -198,6 +203,9 @@ pub struct App {
     /// What the Recent list goes by; By Project always shows latest activity.
     pub recent_order: RecentOrder,
     pub filter: Option<Harness>,
+    pub project_filter: Option<String>,
+    pub pinned_projects: std::collections::BTreeSet<String>,
+    pub project_picker: Option<ProjectPicker>,
     pub collapsed: HashSet<String>,
     pub sidebar: PaneState,
     pub sidebar_busy_until: f64,
@@ -295,6 +303,19 @@ impl App {
                 .unwrap_or_default(),
             matching: LabelMatch::from_setting(&text("label_match")),
         };
+        let project_filter = section
+            .get("project_filter")
+            .and_then(Value::as_str)
+            .filter(|path| !path.is_empty())
+            .map(str::to_owned);
+        let pinned_projects = section
+            .get("pinned_projects")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
         let labels_open = section
             .get("labels_open")
             .and_then(Value::as_bool)
@@ -310,6 +331,9 @@ impl App {
             mode,
             recent_order,
             filter,
+            project_filter,
+            pinned_projects,
+            project_picker: None,
             collapsed: HashSet::new(),
             sidebar: PaneState::new(300.0).range(220.0, 520.0),
             sidebar_busy_until: 0.0,
@@ -567,10 +591,45 @@ impl App {
         &self.items
     }
 
+    pub fn matches_project(&self, entry: &Entry) -> bool {
+        self.project_filter
+            .as_deref()
+            .is_none_or(|key| entry.project_key() == key)
+    }
+
+    fn matches_search(&self, entry: &Entry, query: &PaletteQuery) -> bool {
+        self.matches_project(entry)
+            && self.filter.is_none_or(|h| entry.meta.harness == h)
+            && query.keeps(&self.labels, entry)
+    }
+
+    pub fn filter_project(&mut self, project: Option<String>) {
+        if let Some(key) = &project {
+            self.collapsed.remove(key);
+        }
+        self.project_picker = None;
+        self.project_filter = project;
+        self.save_view_settings();
+        self.rebuild_items();
+        if self.first_visible().is_none() && self.project_filter.is_some() {
+            if let Some(SidebarItem::Group { key, .. }) = self.items.first() {
+                self.collapsed.remove(key);
+                self.rebuild_items();
+            }
+        }
+        if self.selected_position().is_none() {
+            if let Some(first) = self.first_visible() {
+                self.select(first);
+            }
+        }
+    }
+
     pub fn rebuild_items(&mut self) {
         let (harness, labels, filter) = (self.filter, &self.labels, &self.label_filter);
         let keep = |entry: &Entry| {
-            harness.is_none_or(|h| entry.meta.harness == h) && filter.keeps(labels, entry)
+            self.matches_project(entry)
+                && harness.is_none_or(|h| entry.meta.harness == h)
+                && filter.keeps(labels, entry)
         };
         self.items = self.catalog.items(
             self.mode,
@@ -580,7 +639,7 @@ impl App {
             (self.scope == SessionScope::Live).then_some(&self.stars),
         );
         let mut counts = HashMap::new();
-        for entry in self.catalog.entries() {
+        for entry in self.catalog.entries().filter(|e| self.matches_project(e)) {
             for label in labels.of(entry.meta.harness, &entry.meta.id) {
                 *counts.entry(label.name.clone()).or_insert(0) += 1;
             }
@@ -867,14 +926,21 @@ impl App {
                 let sessions = self
                     .catalog
                     .entries()
-                    .filter(|entry| self.filter.is_none_or(|h| entry.meta.harness == h))
-                    .filter(|entry| parsed.keeps(&self.labels, entry))
+                    .filter(|entry| self.matches_search(entry, &parsed))
                     .map(|entry| entry.meta.clone())
                     .collect();
                 Arc::new(sessions)
             });
+            let scope = self.project_filter.as_ref().map(|_| {
+                self.catalog
+                    .entries()
+                    .filter(|entry| self.matches_search(entry, &parsed))
+                    .map(Entry::key)
+                    .collect()
+            });
             self.workers.search(SearchRequest {
                 query,
+                scope,
                 similar_to: None,
                 tool_output,
             });
@@ -896,8 +962,7 @@ impl App {
         let mut hits: Vec<PaletteHit> = self
             .catalog
             .entries()
-            .filter(|entry| self.filter.is_none_or(|h| entry.meta.harness == h))
-            .filter(|entry| query.keeps(&self.labels, entry))
+            .filter(|entry| self.matches_search(entry, query))
             .filter_map(|entry| {
                 let snippet = id_match(entry);
                 let matches = needle.is_empty()
@@ -930,7 +995,7 @@ impl App {
             .into_iter()
             .filter_map(|hit| {
                 let entry = self.catalog.find_id(hit.harness, &hit.id)?;
-                if !parsed.keeps(&self.labels, entry) {
+                if !self.matches_search(entry, &parsed) {
                     return None;
                 }
                 let key = entry.key();
@@ -1063,6 +1128,8 @@ impl App {
                     section.insert("sidebar_mode".into(), json!(mode));
                     section.insert("recent_order".into(), json!(recent_order));
                     section.insert("harness_filter".into(), json!(filter));
+                    section.insert("project_filter".into(), json!(self.project_filter));
+                    section.insert("pinned_projects".into(), json!(self.pinned_projects));
                     section.insert("theme".into(), json!(theme));
                     section.insert("search_tool_output".into(), json!(search_tool_output));
                     section.insert("label_filter".into(), json!(label_filter));

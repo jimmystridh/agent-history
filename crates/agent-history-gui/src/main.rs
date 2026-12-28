@@ -54,7 +54,8 @@ fn init() -> App {
 }
 
 pub fn demo_app(background: bool) -> App {
-    let dir = tempfile::tempdir().expect("create demo home");
+    let temp = std::env::temp_dir();
+    let dir = tempfile::tempdir_in(temp.canonicalize().unwrap_or(temp)).expect("create demo home");
     let roots = build_fixture_home(dir.path(), DEMO_NOW_MS).expect("build demo history");
     let mut app = App::new(roots, Some(dir), Some(DEMO_NOW_MS), background);
     app.load_now();
@@ -78,6 +79,9 @@ fn on_key(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
     if rune_kit::shell::is_sidebar_toggle(event) {
         s.sidebar.toggle();
         return true;
+    }
+    if s.project_picker.is_some() {
+        return false;
     }
     let command = shortcuts::command_for(event);
     if let Some(command) = command.filter(|&command| shortcuts::works_anywhere(command)) {

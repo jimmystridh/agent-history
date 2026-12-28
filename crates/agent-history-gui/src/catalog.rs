@@ -58,6 +58,13 @@ impl Entry {
         SessionKey::of(&self.meta)
     }
 
+    pub fn project_key(&self) -> std::borrow::Cow<'_, str> {
+        self.project
+            .path()
+            .map(|p| p.to_string_lossy())
+            .unwrap_or("unknown".into())
+    }
+
     /// What ran the Session: its Harness, or the Claude desktop app (its Code
     /// tab or Cowork).
     pub fn source_label(&self) -> &'static str {

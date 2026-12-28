@@ -83,8 +83,11 @@ pub fn view(s: &App, k: &'static Kit) -> El {
         .header_gap(6.0)
         .header_padding(0.0, 10.0)
         .row_gap(2.0)
-        .header(search)
+        .header(super::projects::search_row(s, search, k))
         .header(controls);
+    if let Some(project) = s.project_filter.as_deref() {
+        sidebar = sidebar.header(super::projects::project_bar(project, items, k));
+    }
     if let Some(order) = order {
         sidebar = sidebar.header(order);
     }

@@ -189,6 +189,7 @@ impl App {
         });
         self.workers.search(SearchRequest {
             query: String::new(),
+            scope: None,
             similar_to: Some(key.clone()),
             tool_output: None,
         });
@@ -205,7 +206,7 @@ impl App {
             .into_iter()
             .filter_map(|hit| {
                 let entry = self.catalog.find_id(hit.harness, &hit.id)?;
-                (entry.key() != key).then(|| PaletteHit {
+                (self.matches_project(entry) && entry.key() != key).then(|| PaletteHit {
                     key: entry.key(),
                     snippet: Some((hit.snippet, Vec::new())),
                     by_meaning: true,
