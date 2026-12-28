@@ -300,6 +300,16 @@ impl AgentHistory {
 
     /// Fetch the full Transcript for a session.
     pub fn get_transcript_for(&self, locator: &SessionLocator) -> Result<Transcript> {
+        // Indexers already have a rollout. Only consult the store if it moved.
+        if let SessionLocator::CodexFile { id, file } = locator {
+            if let Ok((_, transcript)) = CodexReader::parse_matching(file, id) {
+                return Ok(transcript);
+            }
+            return self
+                .codex
+                .get_transcript_by_id(id)
+                .map(|(_, transcript)| transcript);
+        }
         Ok(self.get_meta_and_transcript(locator)?.1)
     }
 
@@ -317,7 +327,7 @@ impl AgentHistory {
             SessionLocator::CodexFile { id, file } => self
                 .codex
                 .get_transcript_by_id(id)
-                .or_else(|_| CodexReader::parse_file(file)),
+                .or_else(|_| CodexReader::parse_matching(file, id)),
             SessionLocator::FactorySession { file, .. } => FactoryReader::parse_session_file(file),
             SessionLocator::FactoryMission { file, .. } => FactoryReader::parse_mission(file),
             SessionLocator::OpenCode { id, .. } => self.opencode.get_transcript_by_id(id),

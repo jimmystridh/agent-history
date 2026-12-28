@@ -181,49 +181,43 @@ pub(crate) fn verify_thread_schema(conn: &Connection) -> Result<()> {
     ))
 }
 
-/// All threads Codex knows about, or `None` when its database is absent or
-/// in a shape we do not understand (callers then fall back to rollouts).
-pub(crate) fn read_threads(home: &CodexHome) -> Option<Vec<ThreadRow>> {
-    if !home.state_db().exists() {
-        return None;
-    }
-    let conn = open_state_db(home, false).ok()?;
-    let mut stmt = conn
-        .prepare(
-            "SELECT t.id, t.rollout_path, t.cwd, t.title, t.name, t.archived,
+const THREADS: &str = "SELECT t.id, t.rollout_path, t.cwd, t.title, t.name, t.archived,
                     coalesce(t.created_at_ms, t.created_at * 1000),
                     coalesce(t.updated_at_ms, t.updated_at * 1000),
                     t.git_branch, t.model,
                     EXISTS (SELECT 1 FROM thread_spawn_edges e WHERE e.child_thread_id = t.id)
-             FROM threads t",
-        )
-        .ok()?;
-    let rows = stmt
-        .query_map([], |row| {
-            Ok(ThreadRow {
-                id: row.get(0)?,
-                rollout_path: PathBuf::from(row.get::<_, String>(1)?),
-                cwd: row.get(2)?,
-                title: row.get(3)?,
-                name: row
-                    .get::<_, Option<String>>(4)?
-                    .filter(|n| !n.trim().is_empty()),
-                archived: row.get::<_, i64>(5)? != 0,
-                created_at_ms: row.get(6)?,
-                updated_at_ms: row.get(7)?,
-                git_branch: row.get::<_, Option<String>>(8)?.filter(|b| !b.is_empty()),
-                model: row.get::<_, Option<String>>(9)?.filter(|m| !m.is_empty()),
-                is_child: row.get(10)?,
-            })
-        })
-        .ok()?
-        .filter_map(std::result::Result::ok)
-        .collect();
-    Some(rows)
+             FROM threads t";
+
+fn thread_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ThreadRow> {
+    Ok(ThreadRow {
+        id: row.get(0)?,
+        rollout_path: PathBuf::from(row.get::<_, String>(1)?),
+        cwd: row.get(2)?,
+        title: row.get(3)?,
+        name: row
+            .get::<_, Option<String>>(4)?
+            .filter(|n| !n.trim().is_empty()),
+        archived: row.get::<_, i64>(5)? != 0,
+        created_at_ms: row.get(6)?,
+        updated_at_ms: row.get(7)?,
+        git_branch: row.get::<_, Option<String>>(8)?.filter(|b| !b.is_empty()),
+        model: row.get::<_, Option<String>>(9)?.filter(|m| !m.is_empty()),
+        is_child: row.get(10)?,
+    })
+}
+
+/// All threads Codex knows about, or None when its database is unavailable.
+pub(crate) fn read_threads(home: &CodexHome) -> Option<Vec<ThreadRow>> {
+    let conn = open_state_db(home, false).ok()?;
+    let mut stmt = conn.prepare(THREADS).ok()?;
+    let rows = stmt.query_map([], thread_row).ok()?;
+    Some(rows.filter_map(std::result::Result::ok).collect())
 }
 
 pub(crate) fn read_thread(home: &CodexHome, id: &str) -> Option<ThreadRow> {
-    read_threads(home)?.into_iter().find(|row| row.id == id)
+    let conn = open_state_db(home, false).ok()?;
+    conn.query_row(&format!("{THREADS} WHERE t.id = ?1"), [id], thread_row)
+        .ok()
 }
 
 /// Line reader over a rollout, transparently decompressing `.zst`.

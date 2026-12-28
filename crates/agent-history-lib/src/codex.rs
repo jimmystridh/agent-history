@@ -110,11 +110,22 @@ impl CodexReader {
         Ok((meta, transcript))
     }
 
+    pub(crate) fn parse_matching(file: &Path, id: &str) -> Result<(ConversationMeta, Transcript)> {
+        let session = Self::parse_file(file)?;
+        if session.0.id != id {
+            return Err(HistoryError::SessionNotFound(PathBuf::from(id)));
+        }
+        Ok(session)
+    }
+
     /// The rollout file of a thread, live or archived.
     pub fn find_file_by_id(&self, id: &str) -> Option<PathBuf> {
-        if let Some(path) = read_thread(&self.home, id).and_then(|row| row.existing_rollout()) {
-            return Some(path);
-        }
+        read_thread(&self.home, id)
+            .and_then(|row| row.existing_rollout())
+            .or_else(|| self.scan_for_rollout(id))
+    }
+
+    fn scan_for_rollout(&self, id: &str) -> Option<PathBuf> {
         [self.home.sessions_dir(), self.home.archived_dir()]
             .iter()
             .flat_map(|root| rollout_files(root))
@@ -122,11 +133,14 @@ impl CodexReader {
     }
 
     pub fn get_transcript_by_id(&self, id: &str) -> Result<(ConversationMeta, Transcript)> {
-        let file = self
-            .find_file_by_id(id)
+        let row = read_thread(&self.home, id);
+        let file = row
+            .as_ref()
+            .and_then(ThreadRow::existing_rollout)
+            .or_else(|| self.scan_for_rollout(id))
             .ok_or_else(|| HistoryError::SessionNotFound(PathBuf::from(id)))?;
-        let (mut meta, transcript) = Self::parse_file(&file)?;
-        if let Some(row) = read_thread(&self.home, id) {
+        let (mut meta, transcript) = Self::parse_matching(&file, id)?;
+        if let Some(row) = row {
             let model = meta.model.take();
             meta = meta_from_thread(&row, file);
             meta.model = meta.model.or(model);
@@ -323,6 +337,43 @@ mod tests {
             vec!["known-id", "orphan-id"],
             "child hidden, orphan listed"
         );
+    }
+
+    #[test]
+    fn known_rollout_avoids_lookup_and_falls_back_only_to_the_same_session() {
+        use crate::codex_store::test_support::{create_state_db, insert_thread};
+        let home = tempfile::tempdir().unwrap();
+        let roots = crate::HistoryRoots::under_home(home.path());
+        let store = CodexHome::at(roots.codex_home.clone());
+        let history = crate::AgentHistory::with_roots(roots);
+        let file = home.path().join("original.jsonl");
+        let record = |id: &str, text: &str| {
+            format!(
+            "{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{id}\"}}}}\n{{\"type\":\"response_item\",\"payload\":{{\"type\":\"message\",\"role\":\"user\",\"content\":[{{\"type\":\"input_text\",\"text\":\"{text}\"}}]}}}}\n"
+        )
+        };
+        let locator = crate::SessionLocator::CodexFile {
+            id: "wanted".into(),
+            file: file.clone(),
+        };
+        std::fs::write(&file, record("wanted", "listed")).unwrap();
+        let current = home.path().join("current.jsonl");
+        std::fs::write(&current, record("wanted", "moved")).unwrap();
+        let db = create_state_db(&store);
+        insert_thread(&db, "wanted", &current, "/project", "title");
+        let read = || {
+            history
+                .get_transcript_for(&locator)
+                .map(|t| t.first_user_text().unwrap().to_owned())
+        };
+        assert_eq!(read().unwrap(), "listed");
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(read().unwrap(), "moved");
+        std::fs::write(&file, record("other", "wrong")).unwrap();
+        assert_eq!(read().unwrap(), "moved");
+        std::fs::write(&current, record("another", "wrong")).unwrap();
+        assert!(read().is_err());
+        assert!(history.get_meta_and_transcript(&locator).is_err());
     }
 
     #[test]
