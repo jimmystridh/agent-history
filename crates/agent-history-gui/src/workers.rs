@@ -39,6 +39,7 @@ const SEMANTIC_INTERVAL: Duration = Duration::from_secs(120);
 const SEARCH_HITS: usize = 50;
 
 pub enum Message {
+    Activity(std::collections::HashMap<SessionKey, agent_history_lib::Activity>),
     Catalog {
         scope: SessionScope,
         entries: Vec<Entry>,
@@ -232,6 +233,7 @@ impl Workers {
                 workers.spawn_semantic(semantic);
             }
             workers.spawn_search();
+            workers.spawn_activity();
             workers.spawn_blockers();
         }
         workers
@@ -484,6 +486,42 @@ impl Workers {
                 }
             })
             .expect("spawn search worker");
+    }
+
+    fn spawn_activity(&self) {
+        let history = Arc::downgrade(&self.history);
+        let outbox = self.outbox();
+        thread::Builder::new()
+            .name("session-activity".into())
+            .spawn(move || {
+                let mut last = std::collections::HashMap::new();
+                while let Some(reader) = history.upgrade() {
+                    let mut activity = std::collections::HashMap::new();
+                    for live in reader.live_sessions() {
+                        let key = SessionKey {
+                            harness: live.harness,
+                            id: live.id,
+                        };
+                        activity
+                            .entry(key)
+                            .and_modify(|previous| {
+                                if live.activity > *previous {
+                                    *previous = live.activity;
+                                }
+                            })
+                            .or_insert(live.activity);
+                    }
+                    drop(reader);
+                    if activity != last {
+                        if !outbox.send(Message::Activity(activity.clone())) {
+                            break;
+                        }
+                        last = activity;
+                    }
+                    thread::sleep(Duration::from_secs(3));
+                }
+            })
+            .expect("spawn activity worker");
     }
 
     /// Checks what keeps Sessions from being changed, which can take a

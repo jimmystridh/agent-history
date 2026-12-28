@@ -174,6 +174,31 @@ impl AntigravityReader {
         written_recently || self.not_fully_idle(id)
     }
 
+    pub(crate) fn running_ids(&self) -> std::collections::HashSet<String> {
+        let mut ids = std::collections::HashSet::new();
+        if let Ok(db) = connect(&self.summaries_db()) {
+            let sql = "SELECT conversation_id FROM conversation_summaries
+                       WHERE not_fully_idle IN (1, '1', 'true') OR CAST(not_fully_idle AS REAL) != 0";
+            if let Ok(mut query) = db.prepare(sql) {
+                if let Ok(rows) = query.query_map([], |row| row.get::<_, String>(0)) {
+                    ids.extend(rows.flatten());
+                }
+            }
+        }
+        for file in self.conversation_files() {
+            if content_stamp(&file)
+                .1
+                .and_then(|m| m.elapsed().ok())
+                .is_some_and(|age| age < RUNNING_WINDOW)
+            {
+                if let Some(id) = file.file_stem().and_then(|s| s.to_str()) {
+                    ids.insert(id.to_string());
+                }
+            }
+        }
+        ids
+    }
+
     fn not_fully_idle(&self, id: &str) -> bool {
         let db = self.summaries_db();
         db.exists()

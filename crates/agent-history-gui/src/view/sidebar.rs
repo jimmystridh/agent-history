@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 
 use agent_history_lib::SessionOperation;
-use agent_history_lib::{Harness, SessionScope};
+use agent_history_lib::{Activity, Harness, SessionScope};
 use rune::Shadow;
 use rune::{col, icon, row, text, Cursor, El, PopupMenu, Tx};
 use rune_kit::shell::{RowStatus, Sidebar, SidebarHeader, SidebarRow};
@@ -155,7 +155,9 @@ fn item_row(s: &App, i: usize, k: &'static Kit) -> El {
             let Some(entry) = s.catalog.get(key) else {
                 return rune::el();
             };
-            let now = s.now_ms();
+            let activity = (s.scope == SessionScope::Live)
+                .then(|| s.activity.get(key).copied())
+                .flatten();
             let subtitle = match s.mode {
                 SidebarMode::ByProject => entry
                     .meta
@@ -163,6 +165,13 @@ fn item_row(s: &App, i: usize, k: &'static Kit) -> El {
                     .clone()
                     .unwrap_or_else(|| entry.source_label().to_string()),
                 SidebarMode::ByDate => entry.project.name(),
+            };
+            let subtitle = match activity {
+                Some(Activity::Waiting) => format!("Waiting for input · {subtitle}"),
+                Some(Activity::Working) => format!("Working · {subtitle}"),
+                Some(Activity::Idle) => format!("Idle · {subtitle}"),
+                Some(Activity::Open) => format!("Open · {subtitle}"),
+                None => subtitle,
             };
             let select_key = key.clone();
             let menu_key = key.clone();
@@ -176,9 +185,22 @@ fn item_row(s: &App, i: usize, k: &'static Kit) -> El {
                     s.touch_sidebar(tx.t());
                     s.select(select_key.clone());
                 });
-            if entry.is_live(now) {
-                row = row.status(RowStatus::Busy);
-            }
+            let recent_only = matches!(entry.meta.harness, Harness::Droid | Harness::Opencode)
+                || s.demo.is_some();
+            row = match activity {
+                Some(Activity::Working) => row.status(RowStatus::Busy),
+                Some(Activity::Waiting) => row.status(RowStatus::Attention),
+                Some(Activity::Idle | Activity::Open) => row.status(RowStatus::Other(
+                    icon(&icons::LOCK, 12.).color(k.c.text_muted),
+                )),
+                None if s.scope == SessionScope::Live
+                    && recent_only
+                    && entry.is_live(s.now_ms()) =>
+                {
+                    row.status(RowStatus::Busy)
+                }
+                None => row,
+            };
             let hover_key = key.clone();
             row.build(k)
                 .on_secondary_press(move |s: &mut App, press, tx: &mut Tx| {

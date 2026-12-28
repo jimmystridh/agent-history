@@ -222,6 +222,7 @@ pub struct App {
     pub label_picker: Option<LabelPicker>,
     /// The row under the pointer, and the app that has it open, if any.
     /// What keeps each Session from being changed, as last checked.
+    pub activity: HashMap<SessionKey, agent_history_lib::Activity>,
     pub blockers: HashMap<SessionKey, Option<Blocker>>,
     pub theme: Theme,
     /// Whether search also reads Tool call output (ADR 0004: opt-in).
@@ -328,6 +329,7 @@ impl App {
             label_filter,
             labels_open,
             label_picker: None,
+            activity: HashMap::new(),
             blockers: HashMap::new(),
             theme: Theme::from_setting(&text("theme")),
             search_tool_output: section
@@ -412,6 +414,10 @@ impl App {
 
     fn apply(&mut self, message: Message) -> bool {
         match message {
+            Message::Activity(activity) => {
+                self.activity = activity;
+                true
+            }
             Message::Catalog {
                 scope,
                 entries,

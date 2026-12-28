@@ -77,7 +77,7 @@ impl Entry {
     }
 
     pub fn is_live(&self, now_ms: i64) -> bool {
-        now_ms - self.activity_ms < LIVE_WINDOW_MS
+        (0..LIVE_WINDOW_MS).contains(&now_ms.saturating_sub(self.activity_ms))
     }
 }
 

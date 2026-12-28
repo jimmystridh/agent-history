@@ -17,6 +17,7 @@
 //! }
 //! ```
 
+mod activity;
 mod antigravity_annotations;
 mod antigravity_pb;
 mod claude_parse;
@@ -61,6 +62,7 @@ pub mod transfer;
 pub mod unified;
 pub mod writer;
 
+pub use activity::{Activity, LiveSession};
 pub use antigravity::AntigravityReader;
 pub use antigravity_write::AntigravityWriter;
 pub use claude_desktop::{open_in_claude_desktop, resume_link, ClaudeDesktop};

@@ -29,7 +29,7 @@ A Session that is not a Child Session.
 _Avoid_: Root session, main session
 
 **Live Session**:
-A Session its Harness has written to recently enough that it is probably still running.
+A Session with evidence of a current writer. When available, its status distinguishes working, waiting for input, idle and open with no known turn state. For Droid and OpenCode, recent activity is an estimate.
 _Avoid_: Active session, running session, open session
 
 **Working directory**:

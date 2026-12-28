@@ -22,6 +22,8 @@ All paths are below `$HOME` by default. Discovery uses `CLAUDE_CONFIG_DIR` and `
   - repath moves it to the new encoded-cwd folder and adds a metadata record with the new `cwd`.
 - Resume: `claude --resume <id>`, run in the session's directory.
 
+The desktop sidebar reads `sessions/<pid>.json` beside the projects directory. It verifies the PID and available process start time before trusting the Session id and status. Codex uses held writer locks and the last recognized event in the final 128 KiB of a rollout. These observations only affect display. Each mutation makes its own safety checks.
+
 ### The Claude desktop app
 
 The app lives in `Library/Application Support/Claude/`. It keeps its own list of sessions, separate from the terminal's (`claude_desktop.rs`):
