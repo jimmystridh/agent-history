@@ -91,6 +91,10 @@ fn on_key(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
     if tx.text_focused() || s.palette.is_some() || s.dialog.is_some() || s.label_picker.is_some() {
         return false;
     }
+    if let Some(index) = shortcuts::tab_number(event).filter(|i| *i < s.tabs.len()) {
+        s.switch_tab(index, tx);
+        return true;
+    }
     if let Some(command) = command {
         return shortcuts::run(s, command, tx);
     }
@@ -199,6 +203,50 @@ mod tests {
             });
         }
         frames(rt, 40);
+    }
+
+    #[test]
+    fn an_unfocused_pane_keeps_following_its_own_transcript() {
+        let mut rt = rune::App::new(spec(retry_session))
+            .headless_runtime((1280., 820.), rune::Env::new(true, 1.));
+        let before = block_keys(&rt.state).len();
+        let left = rt.state.selected.clone().unwrap();
+        let right = rt
+            .state
+            .catalog
+            .entries()
+            .find(|e| e.title.contains("Fix flaky webhook"))
+            .unwrap()
+            .key();
+        rt.state.compare_with(right.clone());
+        scenes::open(&mut rt.state, "Fix flaky webhook");
+        frames(&mut rt, 30);
+        for key in [&left, &right] {
+            assert!(rt
+                .scroll_offset_f64(&format!("transcript-scroll/{}", key.row_key()))
+                .is_some());
+        }
+        rt.state.focus_other();
+        append_reply(&rt.state, "Left only");
+        rt.state.focus_other();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while rt.state.pane(false).unwrap().blocks.len() <= before {
+            assert!(Instant::now() < deadline, "no append in left pane");
+            std::thread::sleep(Duration::from_millis(50));
+            rt.state.drain();
+        }
+        let last = |second| {
+            rt.state
+                .pane(second)
+                .unwrap()
+                .transcript
+                .as_ref()
+                .unwrap()
+                .last_assistant_text()
+        };
+        assert_eq!(last(false), Some("Left only"));
+        assert_ne!(last(true), Some("Left only"));
+        assert_eq!(rt.state.selected, Some(right));
     }
 
     #[test]

@@ -33,7 +33,17 @@ fn session_menu(s: &App, key: &SessionKey) -> Option<PopupMenu> {
     let blocker = s.blocker(key);
     let change = |id: &str, label: &str| PopupItem::new(id, label).enabled(blocker.is_none());
     let preferred = s.terminal();
-    let mut menu = PopupMenu::new();
+    let mut menu = PopupMenu::new()
+        .item(PopupItem::new("tab", "Open in tab"))
+        .item(PopupItem::new(
+            "split",
+            if s.selected.as_ref() == Some(key) && s.split.other.is_some() {
+                "Keep focused session"
+            } else {
+                "Open in split view"
+            },
+        ))
+        .separator();
     if let Some(blocker) = blocker {
         menu = menu
             .item(PopupItem::new("open-elsewhere", blocker.reason("change it")).enabled(false))
@@ -177,6 +187,8 @@ pub fn perform(s: &mut App, key: &SessionKey, action: &str, tx: &mut Tx) {
     let meta = entry.meta.clone();
     let title = entry.title.clone();
     match action {
+        "tab" => s.open_tab(key.clone()),
+        "split" => s.compare_with(key.clone()),
         "copy-resume" => match ResumeCommand::for_session(&meta, &s.settings) {
             Ok(resume) => {
                 tx.copy(resume.shell_line());

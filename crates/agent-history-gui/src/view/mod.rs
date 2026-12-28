@@ -6,6 +6,8 @@ pub mod labels;
 mod overlays;
 pub mod projects;
 pub mod sidebar;
+mod split;
+mod tabs;
 pub mod transcript;
 
 use agent_history_lib::{Harness, TokenUsage};
@@ -25,7 +27,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .h_full()
         .min_h(0.0)
         .child(overlays::find_bar(s, k))
-        .child(transcript::view(s, k))
+        .children(tabs::view(s, k))
+        .child(split::view(s, k))
         .child(footer(s, k));
     let shell = SplitView::new(main)
         .sidebar(
@@ -125,9 +128,14 @@ fn toolbar(s: &App, k: &'static Kit) -> Toolbar {
             .leading(harness_mark(entry.meta.harness, 12.0, k))
             .build(k),
     );
-    Toolbar::new()
-        .leading(title)
-        .trailing(row().gap(6.0).center_y().child(badge).child(menu))
+    Toolbar::new().leading(title).trailing(
+        row()
+            .gap(6.0)
+            .center_y()
+            .child(badge)
+            .child(split::toggle(s, k))
+            .child(menu),
+    )
 }
 
 fn footer(s: &App, k: &'static Kit) -> El {

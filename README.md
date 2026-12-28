@@ -48,6 +48,8 @@ Everything stays local: no account, no server, no telemetry.
   (created or last updated), filterable by harness
 - Full-text search over messages, thinking and tool calls (⌘K in the app),
   with tool output on request
+- Search for a project by name or path, pin it and filter both the sidebar
+  and ⌘K results to that project
 - Paste a session id, or any piece of one, to jump straight to it
 - Optional semantic search that finds sessions by meaning, in English and
   Swedish, with a local model (a one-time 135 MB download, off until you turn
@@ -59,6 +61,13 @@ Everything stays local: no account, no server, no telemetry.
 - Transcripts rendered like the agents' own apps: Markdown, highlighted code,
   diffs for file edits, collapsible thinking and tool steps
 - Sub-agent and child sessions nested under their parent
+- Compare sessions in tabs (⌘T) or two resizable panes (⌘\\ for side by
+  side, ⇧⌘\\ for stacked). Each pane follows its own session.
+- See recorded times, model names, command exit codes and Codex answers.
+  The desktop app renders local Markdown images, simple Mermaid flowcharts
+  and bar charts in fenced `visual` blocks.
+- Sidebar activity shows working, waiting, idle or open sessions where
+  the harness provides that information.
 - Live tail of running sessions without flicker
 - Token usage and model in the footer
 

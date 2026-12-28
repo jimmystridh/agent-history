@@ -17,8 +17,8 @@ pub const COLUMN_WIDTH: f32 = 760.0;
 const OUTPUT_LINES: usize = 60;
 const DIFF_LINES: usize = 400;
 
-pub fn view(s: &App, k: &'static Kit) -> El {
-    let Some(open) = &s.open else {
+pub fn view(s: &App, k: &'static Kit, second: bool) -> El {
+    let Some(open) = s.pane(second) else {
         return empty(
             k,
             if s.catalog.is_loaded() {
@@ -61,14 +61,15 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                 .virtual_rows(
                     rows,
                     64.0,
-                    |s: &App, i| {
-                        s.open
-                            .as_ref()
-                            .and_then(|open| open.blocks.get(i))
-                            .map(|block| block.key.as_str().into())
+                    move |s: &App, i| {
+                        s.pane(second)
+                            .and_then(|open| {
+                                let block = open.blocks.get(i)?;
+                                Some(s.row_target(open, &block.key).into())
+                            })
                             .unwrap_or_else(|| format!("missing/{i}").into())
                     },
-                    move |s: &App, i| block_row(s, i, k),
+                    move |s: &App, i| block_row(s, i, k, second),
                 ),
         )
 }
@@ -86,13 +87,15 @@ fn empty(k: &Kit, message: &str) -> El {
         )
 }
 
-fn block_row(s: &App, i: usize, k: &'static Kit) -> El {
-    let Some(open) = &s.open else { return el() };
+fn block_row(s: &App, i: usize, k: &'static Kit, second: bool) -> El {
+    let Some(open) = s.pane(second) else {
+        return el();
+    };
     let (Some(block), Some(transcript)) = (open.blocks.get(i), open.transcript.as_ref()) else {
         return el();
     };
     let expanded = open.is_expanded(block);
-    let found = s.current_find_match() == Some(block.key.as_str());
+    let found = s.split.second == second && s.current_find_match() == Some(block.key.as_str());
     let child_version = child_version(open, transcript, block);
     let turn = &transcript.turns[block.turn];
     let starts_turn = i == 0
@@ -112,80 +115,85 @@ fn block_row(s: &App, i: usize, k: &'static Kit) -> El {
         (open.generation, open.pictures.revision),
         open.toggled.len(),
     );
-    memo(block.key.clone(), version, || {
-        let ctx = Ctx {
-            app: s,
-            open,
-            transcript,
-            prefix: "",
-            depth: 0,
-            k,
-            cwd: open.meta.path.as_deref(),
-        };
-        let content = ctx.block(block, expanded);
-        let content = if matches!(block.kind, BlockKind::User | BlockKind::Prose(_)) {
-            let message = crate::state::block_text(open, block);
-            content.on_secondary_press(move |_: &mut App, press, tx: &mut rune::Tx| {
-                let menu =
-                    rune::PopupMenu::new().item(rune::PopupItem::new("copy", "Copy message"));
-                let message = message.clone();
-                tx.popup_menu(menu, press, move |_: &mut App, picked, tx| {
-                    if picked == Some("copy") {
-                        tx.copy(message.clone());
-                    }
-                });
-            })
-        } else {
-            content
-        };
-        let content = if starts_turn && !matches!(block.kind, BlockKind::Notice(_)) {
-            let time = turn
-                .timestamp_ms
-                .and_then(chrono::DateTime::from_timestamp_millis)
-                .map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string());
-            let mut author = row().w_full().gap(8.).center_y();
-            if turn.role == agent_history_lib::Role::User {
-                author = author.justify_end();
+    memo(
+        format!("row/{}/{}", open.key.row_key(), block.key),
+        version,
+        || {
+            let ctx = Ctx {
+                app: s,
+                open,
+                transcript,
+                prefix: "",
+                depth: 0,
+                k,
+                cwd: open.meta.path.as_deref(),
+            };
+            let content = ctx.block(block, expanded);
+            let content = if matches!(block.kind, BlockKind::User | BlockKind::Prose(_)) {
+                let message = crate::state::block_text(open, block);
+                content.on_secondary_press(move |_: &mut App, press, tx: &mut rune::Tx| {
+                    let menu =
+                        rune::PopupMenu::new().item(rune::PopupItem::new("copy", "Copy message"));
+                    let message = message.clone();
+                    tx.popup_menu(menu, press, move |_: &mut App, picked, tx| {
+                        if picked == Some("copy") {
+                            tx.copy(message.clone());
+                        }
+                    });
+                })
             } else {
-                author = author.child(
-                    text(
-                        turn.model
-                            .clone()
-                            .unwrap_or_else(|| open.meta.harness.label().to_string()),
+                content
+            };
+            let content = if starts_turn && !matches!(block.kind, BlockKind::Notice(_)) {
+                let time = turn
+                    .timestamp_ms
+                    .and_then(chrono::DateTime::from_timestamp_millis)
+                    .map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string());
+                let mut author = row().w_full().gap(8.).center_y();
+                if turn.role == agent_history_lib::Role::User {
+                    author = author.justify_end();
+                } else {
+                    author = author.child(
+                        text(
+                            turn.model
+                                .clone()
+                                .unwrap_or_else(|| open.meta.harness.label().to_string()),
+                        )
+                        .font(k.ty.small_medium)
+                        .color(k.c.text_muted)
+                        .truncate(),
+                    );
+                }
+                col()
+                    .w_full()
+                    .gap(4.)
+                    .child(
+                        author
+                            .children(time.map(|t| text(t).font(k.ty.small).color(k.c.text_faint))),
                     )
-                    .font(k.ty.small_medium)
-                    .color(k.c.text_muted)
-                    .truncate(),
-                );
-            }
-            col()
+                    .child(content)
+            } else {
+                content
+            };
+            let framed = if found {
+                content
+                    .padding(6.0)
+                    .radius(k.radius.md)
+                    .outline(1.5, 2.0, k.c.border_focus)
+            } else {
+                content
+            };
+            row()
                 .w_full()
-                .gap(4.)
-                .child(
-                    author.children(time.map(|t| text(t).font(k.ty.small).color(k.c.text_faint))),
-                )
-                .child(content)
-        } else {
-            content
-        };
-        let framed = if found {
-            content
-                .padding(6.0)
-                .radius(k.radius.md)
-                .outline(1.5, 2.0, k.c.border_focus)
-        } else {
-            content
-        };
-        row()
-            .w_full()
-            .justify_center()
-            .px(28.0)
-            .child(col().w_full().max_w(COLUMN_WIDTH).child(framed))
-            .transition(Transition::asymmetric(
-                Transition::opacity().combined(Transition::offset(0.0, 6.0)),
-                Transition::identity(),
-            ))
-    })
+                .justify_center()
+                .px(28.0)
+                .child(col().w_full().max_w(COLUMN_WIDTH).child(framed))
+                .transition(Transition::asymmetric(
+                    Transition::opacity().combined(Transition::offset(0.0, 6.0)),
+                    Transition::identity(),
+                ))
+        },
+    )
 }
 
 fn child_version(open: &OpenSession, transcript: &Transcript, block: &Block) -> u8 {
@@ -316,6 +324,7 @@ impl Ctx<'_> {
 
     fn disclosure(&self, key: &str, expanded: bool, lead: El, label: El) -> El {
         let k = self.k;
+        let session = self.open.key.clone();
         let toggle = self.toggle_key(key);
         let chevron = icon(&icons::CHEVRON_RIGHT, 12.0)
             .color(k.c.icon_faint)
@@ -331,7 +340,10 @@ impl Ctx<'_> {
             .hover_fill(k.c.surface_hover)
             .role("button")
             .expanded(expanded)
-            .on_press(move |s: &mut App| s.toggle_block(&toggle))
+            .on_press(move |s: &mut App| {
+                s.select(session.clone());
+                s.toggle_block(&toggle);
+            })
             .child(lead)
             .child(label.shrink())
             .child(chevron)
@@ -351,7 +363,7 @@ impl Ctx<'_> {
                     text(body.to_string())
                         .font(k.ty.ui)
                         .color(k.c.text_muted)
-                        .wrap()
+                        .wrap_anywhere()
                         .selectable(true),
                 ),
             );
@@ -455,7 +467,7 @@ impl Ctx<'_> {
                 text(format!("$ {}", call.target))
                     .font(k.ty.mono)
                     .color(k.c.text_muted)
-                    .wrap()
+                    .wrap_anywhere()
                     .pb(4.0),
             );
         }
@@ -470,7 +482,7 @@ impl Ctx<'_> {
                     text(body)
                         .font(k.ty.mono)
                         .color(k.c.text_base)
-                        .wrap()
+                        .wrap_anywhere()
                         .selectable(true),
                 ),
         )
@@ -511,6 +523,7 @@ impl Ctx<'_> {
             let diffs = call.edits.iter().enumerate().map(|(i, edit)| {
                 let source = diff_markdown(edit, call.edits.len() > 1, self.cwd);
                 Markdown::new(source)
+                    .wrap_anywhere(true)
                     .build(k)
                     .key(format!("diff/{}/{i}", block.key))
                     .w_full()
@@ -551,10 +564,14 @@ impl Ctx<'_> {
             BlockKind::SubAgent(index) => index,
             _ => 0,
         };
+        let session = self.open.key.clone();
         let toggle = self.toggle_key(&block.key);
         let header = self.disclosure(&block.key, expanded, lead, label);
         let header = if self.depth == 0 {
-            header.on_press(move |s: &mut App| s.toggle_child(&toggle, turn, index))
+            header.on_press(move |s: &mut App| {
+                s.select(session.clone());
+                s.toggle_child(&toggle, turn, index);
+            })
         } else {
             header
         };

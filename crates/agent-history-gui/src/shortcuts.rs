@@ -10,6 +10,13 @@ use crate::state::{App, Dialog};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
+    Tab,
+    NextTab,
+    PreviousTab,
+    CloseTab,
+    Split,
+    Stack,
+    NextPane,
     Search,
     Find,
     Settings,
@@ -33,6 +40,7 @@ pub enum Command {
 pub enum Keys {
     Cmd(char),
     ShiftCmd(char),
+    CtrlTab(bool),
     CmdBackspace,
     /// A character typed with no modifier but Shift: `"a"`, `"A"`, `"?"`.
     Typed(&'static str),
@@ -111,6 +119,46 @@ pub const GROUPS: &[(&str, &[Binding])] = &[
         ],
     ),
     (
+        "Tabs and panes",
+        &[
+            Binding {
+                command: Command::Tab,
+                description: "Open session tab",
+                keys: &[Keys::Cmd('t')],
+            },
+            Binding {
+                command: Command::NextTab,
+                description: "Next tab",
+                keys: &[Keys::CtrlTab(false)],
+            },
+            Binding {
+                command: Command::PreviousTab,
+                description: "Previous tab",
+                keys: &[Keys::CtrlTab(true)],
+            },
+            Binding {
+                command: Command::CloseTab,
+                description: "Close session tab",
+                keys: &[Keys::ShiftCmd('w')],
+            },
+            Binding {
+                command: Command::Split,
+                description: "Toggle side-by-side sessions",
+                keys: &[Keys::Cmd('\\')],
+            },
+            Binding {
+                command: Command::Stack,
+                description: "Toggle stacked sessions",
+                keys: &[Keys::ShiftCmd('\\')],
+            },
+            Binding {
+                command: Command::NextPane,
+                description: "Focus the other session",
+                keys: &[Keys::ShiftCmd('j')],
+            },
+        ],
+    ),
+    (
         "Browse",
         &[
             Binding {
@@ -145,6 +193,7 @@ pub const GROUPS: &[(&str, &[Binding])] = &[
 /// Shown on the sheet only: these keys are handled elsewhere.
 pub const NAVIGATION: &[(&str, &str)] = &[
     ("↓  ↑   j  k", "Next or previous session"),
+    ("⌘1–9", "Select tab by position"),
     ("⇧⌘B", "Show or hide the sidebar"),
 ];
 
@@ -154,6 +203,9 @@ impl Keys {
         match self {
             Keys::Cmd(c) => event.is_command(c) && !mods.shift && !mods.alt,
             Keys::ShiftCmd(c) => event.is_command(c) && mods.shift && !mods.alt,
+            Keys::CtrlTab(shift) => {
+                event.key == Key::Tab && mods.ctrl && mods.shift == shift && !mods.alt && !mods.cmd
+            }
             Keys::CmdBackspace => {
                 event.key == Key::Backspace && mods.cmd && !mods.shift && !mods.alt
             }
@@ -170,6 +222,8 @@ impl Keys {
         match self {
             Keys::Cmd(c) => format!("⌘{}", c.to_ascii_uppercase()),
             Keys::ShiftCmd(c) => format!("⇧⌘{}", c.to_ascii_uppercase()),
+            Keys::CtrlTab(true) => "⌃⇧Tab".into(),
+            Keys::CtrlTab(false) => "⌃Tab".into(),
             Keys::CmdBackspace => "⌘⌫".into(),
             Keys::Typed(typed) if typed.chars().all(|c| c.is_ascii_uppercase()) => {
                 format!("⇧{typed}")
@@ -182,6 +236,7 @@ impl Keys {
         match self {
             Keys::Cmd(c) => Some(format!("cmd+{}", key_name(c)?)),
             Keys::ShiftCmd(c) => Some(format!("cmd+shift+{}", key_name(c)?)),
+            Keys::CtrlTab(_) => None,
             Keys::CmdBackspace => Some("cmd+backspace".into()),
             Keys::Typed(typed) => {
                 let c = typed.chars().next()?;
@@ -229,6 +284,10 @@ pub fn with_hint(label: &str, command: Command) -> String {
     }
 }
 
+pub fn tab_number(event: &KeyEvent) -> Option<usize> {
+    ('1'..='9').position(|digit| Keys::Cmd(digit).matches(event))
+}
+
 pub fn command_for(event: &KeyEvent) -> Option<Command> {
     GROUPS
         .iter()
@@ -246,6 +305,29 @@ pub fn works_anywhere(command: Command) -> bool {
 /// on to whatever else wants it.
 pub fn run(s: &mut App, command: Command, tx: &mut Tx) -> bool {
     match command {
+        Command::Tab => s.open_tab_picker(),
+        Command::Split | Command::Stack => s.toggle_split(command == Command::Stack),
+        Command::NextPane => s.focus_other(),
+        Command::NextTab | Command::PreviousTab => {
+            let Some(i) = s.tab_index().filter(|_| s.tabs.len() > 1) else {
+                return false;
+            };
+            let count = s.tabs.len();
+            s.switch_tab(
+                (i + if command == Command::NextTab {
+                    1
+                } else {
+                    count - 1
+                }) % count,
+                tx,
+            );
+        }
+        Command::CloseTab => {
+            let Some(key) = s.selected.clone().filter(|_| s.tabs.len() > 1) else {
+                return false;
+            };
+            s.close_tab(&key, tx);
+        }
         Command::Search => s.open_palette(),
         Command::Find => s.open_find(),
         Command::Settings => s.open_settings(),

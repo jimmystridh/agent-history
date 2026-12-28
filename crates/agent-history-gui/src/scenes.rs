@@ -11,6 +11,18 @@ use crate::state::{App, ChildState, IndexStatus};
 type Scene = (&'static str, fn(&mut App));
 
 pub const SCENES: &[Scene] = &[
+    ("split", |s| {
+        open(s, "Retry billing client");
+        s.keep_tab();
+        let other = s
+            .catalog
+            .entries()
+            .find(|e| e.title.contains("Fix flaky webhook"))
+            .unwrap()
+            .key();
+        s.compare_with(other);
+        open(s, "Fix flaky webhook");
+    }),
     ("visual-reply", visual_reply),
     ("project-picker", |s| {
         if let Some(entry) = s.selected_entry() {

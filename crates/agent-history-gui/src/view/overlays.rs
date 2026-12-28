@@ -25,6 +25,7 @@ pub fn palette(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
         .map(|entry| entry.title.clone());
     let placeholder = match &similar_title {
         Some(_) => "Type to search instead".to_string(),
+        None if palette.in_tab => "Open a session in a new tab".to_string(),
         None if s.semantic.is_on() => {
             "Search by words or meaning; \"quotes\" for exact words; label: narrows".to_string()
         }
@@ -377,7 +378,13 @@ fn shortcuts_dialog(k: &'static Kit, layer: &mut Vec<El>) {
             .color(k.c.text_faint)
             .pt(6.0)
     };
-    let mut body = col().w_full().px(24.0).pb(20.0).gap(2.0);
+    let mut body = col()
+        .w_full()
+        .max_h(570.)
+        .scroll(Default::default())
+        .px(24.0)
+        .pb(20.0)
+        .gap(2.0);
     for (group, bindings) in crate::shortcuts::GROUPS {
         body = body.child(heading(group));
         for binding in *bindings {
@@ -753,7 +760,7 @@ pub fn find_bar(s: &App, k: &'static Kit) -> El {
         .on_edit_opt(|s: &mut App| s.find.as_mut().map(|f| &mut f.edit))
         .on_change(|s: &mut App, tx: &mut Tx| {
             s.refresh_find();
-            if let Some(key) = s.current_find_match().map(str::to_string) {
+            if let Some(key) = s.current_find_match().and_then(|key| s.find_target(key)) {
                 tx.scroll_into_view(key);
             }
         })
@@ -765,7 +772,7 @@ pub fn find_bar(s: &App, k: &'static Kit) -> El {
             false
         })
         .on_submit(|s: &mut App, tx: &mut Tx| {
-            if let Some(key) = s.step_find(true) {
+            if let Some(key) = s.step_find(true).and_then(|key| s.find_target(&key)) {
                 tx.scroll_into_view(key);
             }
         })

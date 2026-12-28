@@ -28,3 +28,14 @@ pub static TAG: Icon = Icon {
     view: 16.0,
     body: r#"<path d="M2.5 2.5H7.9L13.5 8.1L8.1 13.5L2.5 7.9Z" stroke-linejoin="round" stroke="currentColor"/><circle cx="5.5" cy="5.5" r="1" fill="currentColor"/>"#,
 };
+
+pub static SPLIT: Icon = Icon {
+    name: "agent-history-split",
+    view: 16.0,
+    body: r#"<rect x="1.5" y="2.5" width="13" height="11" rx="2" stroke="currentColor"/><path d="M8 3V13" stroke="currentColor"/>"#,
+};
+pub static STACK: Icon = Icon {
+    name: "agent-history-stack",
+    view: 16.0,
+    body: r#"<rect x="1.5" y="2.5" width="13" height="11" rx="2" stroke="currentColor"/><path d="M2 8H14" stroke="currentColor"/>"#,
+};

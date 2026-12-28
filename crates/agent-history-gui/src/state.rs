@@ -77,6 +77,15 @@ pub enum ChildState {
     Failed(String),
 }
 
+#[derive(Default)]
+pub struct Split {
+    pub other: Option<OpenSession>,
+    pub second: bool,
+    pub stacked: bool,
+    pub offset: f32,
+    pub extent: f32,
+}
+
 pub struct OpenSession {
     pub key: SessionKey,
     pub meta: ConversationMeta,
@@ -128,6 +137,7 @@ pub struct ProjectPicker {
 }
 
 pub struct Palette {
+    pub in_tab: bool,
     pub edit: TextEdit,
     pub hits: Vec<PaletteHit>,
     pub selected: usize,
@@ -215,6 +225,9 @@ pub struct App {
     items: Vec<SidebarItem>,
 
     pub selected: Option<SessionKey>,
+    pub split: Split,
+    pub tabs: Vec<SessionKey>,
+    pub tab_width: f32,
     pub open: Option<OpenSession>,
     pub palette: Option<Palette>,
     pub find: Option<Find>,
@@ -342,6 +355,9 @@ impl App {
             clock: 0.0,
             items: Vec::new(),
             selected: None,
+            split: Split::default(),
+            tabs: Vec::new(),
+            tab_width: 900.,
             open: None,
             palette: None,
             find: None,
@@ -440,7 +456,7 @@ impl App {
     fn apply(&mut self, message: Message) -> bool {
         match message {
             Message::Picture(generation, path, bitmap) => {
-                let Some(open) = self.open.as_mut().filter(|o| o.generation == generation) else {
+                let Some(open) = self.pane_generation(generation) else {
                     return false;
                 };
                 open.pictures.finish(path, bitmap);
@@ -497,11 +513,7 @@ impl App {
                 transcript,
                 change,
             } => {
-                let Some(open) = self
-                    .open
-                    .as_mut()
-                    .filter(|open| open.generation == generation)
-                else {
+                let Some(open) = self.pane_generation(generation) else {
                     return false;
                 };
                 if change == TailChange::Unchanged {
@@ -514,11 +526,7 @@ impl App {
                 true
             }
             Message::TranscriptFailed { generation, error } => {
-                match self
-                    .open
-                    .as_mut()
-                    .filter(|open| open.generation == generation)
-                {
+                match self.pane_generation(generation) {
                     Some(open) => {
                         open.error = Some(error);
                         true
@@ -526,8 +534,12 @@ impl App {
                     None => false,
                 }
             }
-            Message::Child { call, transcript } => {
-                let Some(open) = &mut self.open else {
+            Message::Child {
+                generation,
+                call,
+                transcript,
+            } => {
+                let Some(open) = self.pane_generation(generation) else {
                     return false;
                 };
                 let state = match transcript {
@@ -587,9 +599,30 @@ impl App {
     }
 
     fn refresh_open_meta(&mut self) {
-        let Some(open) = &mut self.open else { return };
-        if let Some(entry) = self.catalog.get(&open.key) {
-            open.meta = entry.meta.clone();
+        self.tabs.retain(|key| self.catalog.get(key).is_some());
+        if self.tabs.len() < 2 {
+            self.tabs.clear();
+        }
+        if self
+            .split
+            .other
+            .as_ref()
+            .is_some_and(|o| self.catalog.get(&o.key).is_none())
+        {
+            self.close_split();
+        } else if self.split.other.is_some()
+            && self
+                .open
+                .as_ref()
+                .is_some_and(|o| self.catalog.get(&o.key).is_none())
+        {
+            self.focus_other();
+            self.close_split();
+        }
+        for open in self.open.iter_mut().chain(&mut self.split.other) {
+            if let Some(entry) = self.catalog.get(&open.key) {
+                open.meta = entry.meta.clone();
+            }
         }
     }
 
@@ -678,6 +711,8 @@ impl App {
         match replacement {
             Some(key) => self.select(key),
             None => {
+                self.workers.close(false);
+                self.find = None;
                 self.selected = None;
                 self.open = None;
             }
@@ -748,7 +783,10 @@ impl App {
         self.items.clear();
         self.selected = None;
         self.open = None;
-        self.workers.close();
+        self.workers.close(false);
+        self.close_split();
+        self.tabs.clear();
+        self.find = None;
         self.workers.refresh_catalog(scope);
     }
 
@@ -759,7 +797,102 @@ impl App {
         self.rebuild_items();
     }
 
+    fn pane_generation(&mut self, generation: u64) -> Option<&mut OpenSession> {
+        self.open
+            .iter_mut()
+            .chain(&mut self.split.other)
+            .find(|o| o.generation == generation)
+    }
+
+    pub fn row_target(&self, open: &OpenSession, block: &str) -> String {
+        if self.split.other.is_some() {
+            format!("pane/{}/{block}", open.generation)
+        } else {
+            block.to_owned()
+        }
+    }
+
+    pub fn find_target(&self, block: &str) -> Option<String> {
+        Some(self.row_target(self.open.as_ref()?, block))
+    }
+
+    pub fn pane(&self, second: bool) -> Option<&OpenSession> {
+        if self.split.second == second {
+            self.open.as_ref()
+        } else {
+            self.split.other.as_ref()
+        }
+    }
+
+    pub fn focus_other(&mut self) {
+        if self.split.other.is_none() {
+            return;
+        }
+        self.workers.swap_tails();
+        std::mem::swap(&mut self.open, &mut self.split.other);
+        self.selected = self.open.as_ref().map(|o| o.key.clone());
+        if !self.tabs.is_empty() {
+            self.keep_tab();
+        }
+        self.split.second = !self.split.second;
+        self.find = None;
+        if let Some(key) = self.selected.clone() {
+            self.check_blocker(&key);
+        }
+    }
+
+    pub fn close_split(&mut self) {
+        self.workers.close(true);
+        self.split = Split::default();
+    }
+
+    pub fn toggle_split(&mut self, stacked: bool) {
+        if self.split.other.is_some() {
+            if self.split.stacked == stacked {
+                self.close_split();
+            } else {
+                self.split.stacked = stacked;
+                self.split.offset = 0.;
+            }
+            return;
+        }
+        let Some(current) = &self.selected else {
+            return;
+        };
+        let next = Catalog::neighbour(self.items(), Some(current), true)
+            .filter(|k| k != current)
+            .or_else(|| Catalog::neighbour(self.items(), Some(current), false))
+            .filter(|k| k != current);
+        let Some(next) = next else {
+            self.toast("Open another session to split the view", None, false);
+            return;
+        };
+        self.split.stacked = stacked;
+        self.compare_with(next);
+    }
+
+    pub fn compare_with(&mut self, key: SessionKey) {
+        if self.selected.as_ref() == Some(&key) {
+            self.toggle_split(self.split.stacked);
+        } else if self.selected.is_none() || self.split.other.as_ref().is_some_and(|o| o.key == key)
+        {
+            self.select(key);
+        } else if self.catalog.get(&key).is_some() {
+            if self.split.other.is_some() {
+                self.workers.close(true);
+            }
+            self.split.other = self.open.take();
+            self.workers.swap_tails();
+            self.split.second = true;
+            self.select(key);
+        }
+    }
+
     pub fn select(&mut self, key: SessionKey) {
+        if self.split.other.as_ref().is_some_and(|o| o.key == key) {
+            self.focus_other();
+            return;
+        }
         if self.selected.as_ref() == Some(&key) && self.open.is_some() {
             return;
         }
@@ -782,6 +915,9 @@ impl App {
             children: HashMap::new(),
         });
         self.selected = Some(key);
+        if !self.tabs.is_empty() {
+            self.keep_tab();
+        }
     }
 
     pub fn select_neighbour(&mut self, forward: bool) -> Option<SessionKey> {
@@ -806,7 +942,6 @@ impl App {
     /// Opens or closes a sub-agent row, loading its Child Session the first time.
     pub fn toggle_child(&mut self, block_key: &str, turn: usize, part: usize) {
         self.toggle_block(block_key);
-        let history = self.workers.history.clone();
         let Some(open) = &mut self.open else { return };
         let Some(call) = open
             .transcript
@@ -821,21 +956,16 @@ impl App {
             return;
         }
         let Some(child) = &call.child else { return };
-        match history.child_locator(&open.meta, child) {
-            Some(locator) => {
-                open.children.insert(call.key.clone(), ChildState::Loading);
-                self.workers.load_child(call.key.clone(), locator);
-            }
-            None => {
-                open.children.insert(
-                    call.key.clone(),
-                    ChildState::Failed("The sub-agent's transcript was not found".into()),
-                );
-            }
-        }
+        open.children.insert(call.key.clone(), ChildState::Loading);
+        self.workers.load_child(
+            open.generation,
+            call.key.clone(),
+            open.meta.clone(),
+            child.clone(),
+        );
     }
 
-    // ----- find in transcript -----
+    // ----- find -----
 
     pub fn open_find(&mut self) {
         if self.find.is_none() {
@@ -887,10 +1017,18 @@ impl App {
 
     // ----- search palette -----
 
+    pub fn open_tab_picker(&mut self) {
+        self.open_palette();
+        if let Some(p) = &mut self.palette {
+            p.in_tab = true;
+        }
+    }
+
     pub fn open_palette(&mut self) {
         let mut edit = TextEdit::new("");
         edit.focused = true;
         self.palette = Some(Palette {
+            in_tab: false,
             edit,
             hits: Vec::new(),
             selected: 0,
@@ -1037,7 +1175,11 @@ impl App {
         self.collapsed
             .remove(&self.catalog.get(&key).map(group_key_of).unwrap_or_default());
         self.rebuild_items();
-        self.select(key.clone());
+        if palette.in_tab {
+            self.open_tab(key.clone());
+        } else {
+            self.select(key.clone());
+        }
         Some(key)
     }
 
@@ -1295,5 +1437,72 @@ fn order_for(mode: SidebarMode, recent_order: RecentOrder) -> RecentOrder {
     match mode {
         SidebarMode::ByDate => recent_order,
         SidebarMode::ByProject => RecentOrder::Updated,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pane_generations_follow_the_session_and_reject_late_results() {
+        let mut app = crate::demo_app(false);
+        app.toggle_split(false);
+        let left = app.pane(false).unwrap().generation;
+        let right = app.pane(true).unwrap().generation;
+        assert_ne!(left, right);
+        app.focus_other();
+        assert!(app.apply(Message::TranscriptFailed {
+            generation: right,
+            error: "offline".into()
+        }));
+        assert_eq!(app.pane(true).unwrap().error.as_deref(), Some("offline"));
+        assert!(app.pane(false).unwrap().error.is_none());
+        assert!(app.apply(Message::Child {
+            generation: right,
+            call: "shared".into(),
+            transcript: Err("missing".into())
+        }));
+        assert!(app.pane(true).unwrap().children.contains_key("shared"));
+        assert!(app.pane(false).unwrap().children.is_empty());
+        app.toggle_split(true);
+        assert!(app.split.stacked);
+        assert_eq!(app.pane(false).unwrap().generation, left);
+        app.close_split();
+        assert!(!app.apply(Message::Transcript {
+            generation: right,
+            transcript: Default::default(),
+            change: TailChange::Reloaded
+        }));
+        assert_eq!(app.open.as_ref().unwrap().generation, left);
+        app.toggle_split(true);
+        assert_ne!(app.open.as_ref().unwrap().generation, right);
+        app.set_scope(SessionScope::Archive);
+        assert!(app.tabs.is_empty() && app.open.is_none() && app.split.other.is_none());
+    }
+
+    #[test]
+    fn removing_the_focused_session_preserves_the_surviving_pane() {
+        let mut app = crate::demo_app(false);
+        app.keep_tab();
+        app.toggle_split(false);
+        let keep = app.pane(false).unwrap().key.clone();
+        let generation = app.pane(false).unwrap().generation;
+        let remove = app.selected.clone().unwrap();
+        let entries = app
+            .catalog
+            .entries()
+            .filter(|e| e.key() != remove)
+            .cloned()
+            .collect();
+        app.apply(Message::Catalog {
+            scope: app.scope,
+            entries,
+            stars: app.stars.clone(),
+            labels: app.labels.clone(),
+        });
+        assert_eq!(app.selected, Some(keep));
+        assert_eq!(app.open.as_ref().unwrap().generation, generation);
+        assert!(app.split.other.is_none() && app.tabs.is_empty());
     }
 }

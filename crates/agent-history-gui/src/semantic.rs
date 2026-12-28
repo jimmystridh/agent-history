@@ -179,6 +179,7 @@ impl App {
         let mut edit = TextEdit::new("");
         edit.focused = true;
         self.palette = Some(Palette {
+            in_tab: false,
             edit,
             hits: Vec::new(),
             selected: 0,

@@ -121,6 +121,7 @@ mod scenes_match_their_goldens {
     }
 
     scene!(project_picker, "project-picker");
+    scene!(split, "split");
     scene!(visual_reply, "visual-reply");
     scene!(projects, "projects");
     scene!(recent, "recent");

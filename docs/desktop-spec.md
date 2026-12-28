@@ -56,6 +56,12 @@ Decisions from the design interview that are not recorded as ADRs. Terms are def
   - Single letters, matching the TUI: A archive or restore, U undo, S or * star, L or # labels, R resume, C copy resume command, N rename, P move to directory, T copy to, E export, . all actions, / search, ⇧A archived or live, ? the sheet. ↑/↓ and j/k move in the sidebar.
   - Only search, find and Settings work while typing in a field or with a dialog open; every other key leaves text fields alone, so ⌘⌫ in the rename field edits text.
 
+## Tabs and split views
+
+Press ⌘T to pick a Session for a new tab or use Open in tab from a Session menu. Drag tabs to reorder them. Ctrl-Tab and Ctrl-Shift-Tab cycle, ⌘1 through ⌘9 select by position, and ⇧⌘W closes the current tab. The strip appears when there are two or more tabs. Switching between live history and the archive clears tabs and panes.
+
+Use Open in split view on a second Session to compare it with the current one. The toolbar split button and ⌘\\ choose a neighbouring Session. ⇧⌘\\ stacks the panes. Drag the divider to resize. Each pane scrolls and follows its own transcript. Click a pane or press ⇧⌘J to focus it for Find and Session actions. Toggle the current split direction again to keep only the focused Session.
+
 ## Live tail (no flicker)
 
 1. Turns and Parts are keyed by the Harness's own ids (byte offset as fallback), never list position.
