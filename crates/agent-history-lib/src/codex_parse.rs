@@ -209,8 +209,13 @@ impl CodexParser {
                 .with_kind(parsed_command_kind(item.get("parsed_cmd"), &command));
                 let exit_code = item.get("exit_code").and_then(Value::as_i64);
                 let failed = text("status") != "completed" || exit_code.is_some_and(|c| c != 0);
+                call.exit_code = exit_code;
                 call.finish(Some(text("aggregated_output").to_string()), failed);
-                call.duration_ms = item.get("duration").and_then(duration_ms);
+                call.duration_ms = item
+                    .get("duration")
+                    .and_then(duration_ms)
+                    .or_else(|| item["duration_ms"].as_i64())
+                    .filter(|ms| *ms >= 0);
                 self.items
                     .push(&turn_key, Role::Assistant, assistant, Part::ToolCall(call));
             }
@@ -297,9 +302,15 @@ impl CodexParser {
                 self.items
                     .push(turn_key, Role::Assistant, meta, Part::ToolCall(call));
             }
-            Some("completed") => {
+            Some(kind @ ("completed" | "failed" | "cancelled" | "interrupted")) => {
                 if let Some(call) = self.items.tool_call_for_child_mut(&thread) {
-                    call.finish(None, false);
+                    let result = item
+                        .get("result")
+                        .or_else(|| item.get("message"))
+                        .and_then(Value::as_str)
+                        .map(String::from);
+                    call.finish(result, kind != "completed");
+                    call.completed_at(meta.timestamp_ms);
                 }
             }
             _ => {}
@@ -370,6 +381,42 @@ impl CodexParser {
             }
             "function_call" => {
                 let input = serde_json::from_str::<Value>(text("arguments")).unwrap_or(Value::Null);
+                if text("name") == "request_user_input_async" {
+                    if let Some(questions) = input["questions"].as_array() {
+                        let body = questions
+                            .iter()
+                            .filter_map(|q| {
+                                let mut body = q["title"]
+                                    .as_str()
+                                    .or_else(|| q["question"].as_str())?
+                                    .to_owned();
+                                for option in q["options"]
+                                    .as_array()
+                                    .into_iter()
+                                    .flatten()
+                                    .filter_map(|o| o.as_str().or_else(|| o["label"].as_str()))
+                                {
+                                    body.push_str("\n- ");
+                                    body.push_str(option);
+                                }
+                                Some(body)
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n\n");
+                        if !body.trim().is_empty() {
+                            builder.push(
+                                &key,
+                                Role::Assistant,
+                                assistant,
+                                Part::Text {
+                                    key: key.clone(),
+                                    text: body,
+                                },
+                            );
+                            return;
+                        }
+                    }
+                }
                 let call = ToolCall::new(&key, text("name"), input);
                 builder.push(&key, Role::Assistant, assistant, Part::ToolCall(call));
             }
@@ -411,12 +458,20 @@ impl CodexParser {
                 builder.push(&key, Role::Assistant, assistant, Part::ToolCall(call));
             }
             "function_call_output" | "custom_tool_call_output" => {
-                let (output, failed) = call_output(p.get("output"));
+                let (output, code, duration) = call_output(p.get("output"));
                 if let Some(call) = builder.tool_call_mut(&key) {
+                    let answers = input_answers(call, &output);
+                    let failed = code.is_some_and(|code| code != 0);
+                    call.exit_code = code;
+                    call.duration_ms = duration.filter(|ms| *ms >= 0);
+                    call.completed_at(timestamp_ms);
                     call.finish(
                         Some(output),
                         failed || origin.is_some_and(|v| v["tool_error"] == true),
                     );
+                    for part in answers {
+                        builder.push(&format!("{key}/reply"), Role::User, user.clone(), part);
+                    }
                 }
             }
             _ => {}
@@ -433,15 +488,23 @@ fn push_user_record(
     body: &str,
 ) {
     match injected::classify(body) {
-        UserRecord::Prompt(text) => builder.push(
-            turn_key,
-            Role::User,
-            meta,
-            Part::Text {
-                key: key.into(),
-                text,
-            },
-        ),
+        UserRecord::Prompt(text) => {
+            if let Some(replies) = question_replies(key, &text) {
+                for part in replies {
+                    builder.push(turn_key, Role::User, meta.clone(), part);
+                }
+            } else {
+                builder.push(
+                    turn_key,
+                    Role::User,
+                    meta,
+                    Part::Text {
+                        key: key.into(),
+                        text,
+                    },
+                );
+            }
+        }
         UserRecord::Notice(text) => builder.push(
             turn_key,
             Role::Assistant,
@@ -453,6 +516,68 @@ fn push_user_record(
         ),
         UserRecord::Hidden => {}
     }
+}
+
+fn input_answers(call: &ToolCall, output: &str) -> Vec<Part> {
+    if call.name != "request_user_input" {
+        return Vec::new();
+    }
+    let Ok(result) = serde_json::from_str::<Value>(output) else {
+        return Vec::new();
+    };
+    call.input["questions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter_map(|(index, item)| {
+            let id = item["id"].as_str()?;
+            let question = item["question"].as_str()?;
+            let answer = result["answers"][id]["answers"]
+                .as_array()?
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", ");
+            (!question.trim().is_empty() && !answer.trim().is_empty()).then(|| Part::Answer {
+                key: format!("{}/answer/{index}", call.key),
+                question: question.into(),
+                answer,
+            })
+        })
+        .collect()
+}
+
+/// Decode only complete Codex reply records. Quoted examples and malformed messages stay intact.
+fn question_replies(key: &str, text: &str) -> Option<Vec<Part>> {
+    #[derive(serde::Deserialize)]
+    struct Reply {
+        question: String,
+        answer: String,
+    }
+    let body = text
+        .trim()
+        .strip_prefix("<send_user_message_question_reply>")?
+        .strip_suffix("</send_user_message_question_reply>")?;
+    let replies = serde_json::from_str::<Vec<Reply>>(body).ok()?;
+    if replies.is_empty()
+        || replies
+            .iter()
+            .any(|r| r.question.trim().is_empty() || r.answer.trim().is_empty())
+    {
+        return None;
+    }
+    Some(
+        replies
+            .into_iter()
+            .enumerate()
+            .map(|(index, reply)| Part::Answer {
+                key: format!("{key}/answer/{index}"),
+                question: reply.question,
+                answer: reply.answer,
+            })
+            .collect(),
+    )
 }
 
 pub(crate) fn content_text(content: Option<&Value>) -> String {
@@ -559,35 +684,64 @@ fn file_change_edits(changes: Option<&Value>) -> Vec<FileEdit> {
 
 /// Output text and failure of a `function_call_output`, whose `output` may be
 /// plain text, `{output, metadata: {exit_code}}` JSON, or content items.
-fn call_output(output: Option<&Value>) -> (String, bool) {
-    match output {
-        Some(Value::String(raw)) => match serde_json::from_str::<Value>(raw) {
-            Ok(parsed) if parsed.get("output").is_some() => {
-                let text = parsed
-                    .get("output")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let failed = parsed
-                    .get("metadata")
-                    .and_then(|m| m.get("exit_code"))
-                    .and_then(Value::as_i64)
-                    .is_some_and(|code| code != 0);
-                (text, failed)
-            }
-            _ => (raw.clone(), false),
-        },
-        other => (content_text(other), false),
+fn call_output(output: Option<&Value>) -> (String, Option<i64>, Option<i64>) {
+    let Some(raw) = output.and_then(Value::as_str) else {
+        return (content_text(output), None, None);
+    };
+    if let Ok(parsed) = serde_json::from_str::<Value>(raw) {
+        if let Some(text) = parsed.get("output").and_then(Value::as_str) {
+            let metadata = parsed.get("metadata").unwrap_or(&parsed);
+            let code = metadata["exit_code"].as_i64();
+            let ms = metadata["duration_ms"].as_i64().or_else(|| {
+                metadata["wall_time_seconds"]
+                    .as_f64()
+                    .map(|s| (s * 1000.).round() as i64)
+            });
+            return (text.into(), code, ms);
+        }
     }
+    // Parse only the Codex envelope. A command may itself print an exit code.
+    if let Some((header, body)) = raw.split_once("\nOutput:\n") {
+        if header.starts_with("Chunk ID: ")
+            || header.starts_with("Wall time: ")
+            || header.starts_with("Process exited with code ")
+        {
+            let code = header
+                .lines()
+                .find_map(|line| line.strip_prefix("Process exited with code ")?.parse().ok());
+            let ms = header.lines().find_map(|line| {
+                line.strip_prefix("Wall time: ")?
+                    .strip_suffix(" seconds")?
+                    .parse::<f64>()
+                    .ok()
+            });
+            return (body.into(), code, ms.map(|s| (s * 1000.).round() as i64));
+        }
+    }
+    (raw.into(), None, None)
 }
 
 /// The shell command inside a Codex code-mode script such as
 /// `await tools.exec_command({cmd:"cargo test", …})`.
 fn code_mode_command(script: &str) -> Option<String> {
-    let start = script.find("cmd:\"").map(|i| i + 5)?;
+    let raw = script.match_indices("cmd").find_map(|(idx, _)| {
+        let value = script[idx + 3..]
+            .trim_start_matches('"')
+            .trim_start()
+            .strip_prefix(':')?
+            .trim_start();
+        value.starts_with(['"', '\'', '`']).then_some(value)
+    })?;
+    if let Some(Ok(value)) = serde_json::Deserializer::from_str(raw)
+        .into_iter::<String>()
+        .next()
+    {
+        return Some(value);
+    }
+    let quote = raw.chars().next()?;
     let mut out = String::new();
     let mut escaped = false;
-    for ch in script[start..].chars() {
+    for ch in raw.chars().skip(1) {
         match (escaped, ch) {
             (true, 'n') => {
                 out.push('\n');
@@ -598,7 +752,7 @@ fn code_mode_command(script: &str) -> Option<String> {
                 escaped = false;
             }
             (false, '\\') => escaped = true,
-            (false, '"') => return Some(out),
+            (false, c) if c == quote => return Some(out),
             (false, c) => out.push(c),
         }
     }
@@ -647,6 +801,61 @@ mod tests {
     }
 
     #[test]
+    fn question_replies_decode_once_in_both_codex_formats() {
+        let body = r#"<send_user_message_question_reply>
+[{"answer":"I’ll wake it","question":"Can you wake it?","questionItemId":"[\"request_user_input_async\",\"call_1\",0]"},{"question":"When?","answer":"Now"}]
+</send_user_message_question_reply>"#;
+        let old=serde_json::json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":body}]}}).to_string();
+        let new=serde_json::json!({"type":"event_msg","payload":{"type":"item_completed","turn_id":"t1","item":{"type":"UserMessage","id":"u","content":[{"type":"text","text":body}]}}}).to_string();
+        for transcript in [parse(&[&old]), parse(&[&old, &new])] {
+            assert_eq!(transcript.turns.len(), 1);
+            let turn = &transcript.turns[0];
+            assert_eq!(turn.role, Role::User);
+            assert!(
+                matches!(turn.parts.as_slice(),[Part::Answer{question,answer,..},Part::Answer{answer:next,..}] if question=="Can you wake it?" && answer=="I’ll wake it" && next=="Now")
+            );
+        }
+        for text in [
+            format!("Example: {body}"),
+            body.replace("answer", "other"),
+            body.replace("[{", "["),
+        ] {
+            assert!(question_replies("key", &text).is_none());
+        }
+    }
+
+    #[test]
+    fn replies_to_input_tools_match_questions_by_id() {
+        let input =
+            json!({"questions":[{"id":"one","question":"Which?"},{"id":"two","question":"When?"}]});
+        let answers = json!({"answers":{"two":{"answers":["Now"]},"one":{"answers":["A","B"]}}});
+        let ask = json!({"type":"response_item","payload":{"type":"function_call","name":"request_user_input","call_id":"c","arguments":input.to_string()}});
+        let reply = json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"c","output":answers.to_string()}});
+        let t = parse(&[&ask.to_string(), &reply.to_string()]);
+        assert_eq!(t.turns.len(), 2);
+        assert_eq!(t.turns[1].role, Role::User);
+        assert_eq!(t.first_user_text(), Some("A, B"));
+        assert!(t.searchable_text().any(|text| text == "When?"));
+        assert!(
+            matches!(&t.turns[1].parts[1],Part::Answer {question,answer,..} if question == "When?" && answer == "Now")
+        );
+    }
+
+    #[test]
+    fn shell_status_comes_from_the_envelope_not_printed_text() {
+        let raw = json!("Chunk ID: abc\nWall time: 1.25 seconds\nProcess exited with code 7\nOutput:\nProcess exited with code 0");
+        assert_eq!(
+            call_output(Some(&raw)),
+            ("Process exited with code 0".into(), Some(7), Some(1250))
+        );
+        let plain = json!("Process exited with code 4");
+        assert_eq!(
+            call_output(Some(&plain)),
+            ("Process exited with code 4".into(), None, None)
+        );
+    }
+
+    #[test]
     fn injected_environment_context_is_not_a_user_turn() {
         let transcript = parse(&[
             r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>cwd</environment_context>"}]}}"#,
@@ -667,6 +876,7 @@ mod tests {
         let calls: Vec<_> = transcript.tool_calls().collect();
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[0].kind, ToolKind::Read);
+        assert_eq!(calls[0].exit_code, Some(0));
         assert_eq!(calls[0].duration_ms, Some(2500));
         assert_eq!(calls[1].kind, ToolKind::Edit);
         assert_eq!(calls[1].diff_stats(), (1, 1));

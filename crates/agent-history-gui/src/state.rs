@@ -1255,6 +1255,9 @@ pub fn block_text(open: &OpenSession, block: &Block) -> String {
             Part::Text { text, .. } | Part::Thinking { text, .. } | Part::Notice { text, .. } => {
                 text.clone()
             }
+            Part::Answer {
+                question, answer, ..
+            } => format!("{question}\n{answer}"),
             Part::ToolCall(call) => format!("{} {}", call.name, call.target),
         }
     };

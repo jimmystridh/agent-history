@@ -257,8 +257,17 @@ impl ClaudeParser {
                     .and_then(|r| r.get("totalDurationMs").or_else(|| r.get("durationMs")))
                     .and_then(Value::as_i64);
                 if let Some(call) = self.builder.tool_call_mut(id) {
-                    call.finish(output, failed);
-                    call.duration_ms = duration_ms.or(call.duration_ms);
+                    call.exit_code = tool_use_result
+                        .and_then(|result| {
+                            result.get("exitCode").or_else(|| result.get("exit_code"))
+                        })
+                        .and_then(Value::as_i64);
+                    call.finish(
+                        output,
+                        failed || call.exit_code.is_some_and(|code| code != 0),
+                    );
+                    call.duration_ms = duration_ms.filter(|ms| *ms >= 0).or(call.duration_ms);
+                    call.completed_at(meta.timestamp_ms);
                     if child.is_some() {
                         call.child = child;
                     }

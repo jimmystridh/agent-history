@@ -146,7 +146,17 @@ impl Formattable for ConversationOutput {
                 Role::User => "User",
                 Role::Assistant => turn.model.as_deref().unwrap_or("Agent"),
             };
-            out.push_str(&format!("## {heading}\n\n"));
+            if let Some(time) = turn
+                .timestamp_ms
+                .and_then(chrono::DateTime::from_timestamp_millis)
+            {
+                out.push_str(&format!(
+                    "## {heading} · {}\n\n",
+                    time.format("%Y-%m-%d %H:%M UTC")
+                ));
+            } else {
+                out.push_str(&format!("## {heading}\n\n"));
+            }
             for part in &turn.parts {
                 out.push_str(&part_markdown(part));
                 out.push_str("\n\n");
@@ -159,6 +169,9 @@ impl Formattable for ConversationOutput {
 
 fn part_markdown(part: &Part) -> String {
     match part {
+        Part::Answer {
+            question, answer, ..
+        } => format!("> {}\n\n{answer}", question.replace('\n', "\n> ")),
         Part::Text { text, .. } => text.clone(),
         Part::Thinking { text, .. } => format!("> _Thinking:_ {}", text.replace('\n', "\n> ")),
         Part::Notice { text, .. } => format!("_{text}_"),
@@ -169,6 +182,9 @@ fn part_markdown(part: &Part) -> String {
                 ToolStatus::Succeeded => "",
             };
             let mut out = format!("**{}** `{}`{}", call.name, call.target, status);
+            if let Some(code) = call.exit_code {
+                out.push_str(&format!(" · exit {code}"));
+            }
             if let Some(output) = &call.output {
                 out.push_str(&format!("\n\n```\n{}\n```", output.trim_end()));
             }

@@ -76,7 +76,7 @@ pub fn blocks(transcript: &Transcript) -> Vec<Block> {
                     BlockKind::SubAgent(index)
                 }
                 Part::ToolCall(_) => BlockKind::Edit(index),
-                Part::Text { .. } => BlockKind::Prose(index),
+                Part::Text { .. } | Part::Answer { .. } => BlockKind::Prose(index),
                 Part::Thinking { .. } => BlockKind::Thinking(index),
                 Part::Notice { .. } => BlockKind::Notice(index),
             };
@@ -102,6 +102,12 @@ fn folds(call: &ToolCall) -> bool {
 
 fn part_revision(part: &Part, hasher: &mut DefaultHasher) {
     match part {
+        Part::Answer {
+            question, answer, ..
+        } => {
+            question.hash(hasher);
+            answer.hash(hasher);
+        }
         Part::Text { text, .. } | Part::Thinking { text, .. } | Part::Notice { text, .. } => {
             text.hash(hasher)
         }
@@ -109,6 +115,7 @@ fn part_revision(part: &Part, hasher: &mut DefaultHasher) {
             call.key.hash(hasher);
             call.target.hash(hasher);
             call.status.hash(hasher);
+            call.exit_code.hash(hasher);
             call.duration_ms.hash(hasher);
             call.output.as_ref().map(String::len).hash(hasher);
             call.edits.len().hash(hasher);

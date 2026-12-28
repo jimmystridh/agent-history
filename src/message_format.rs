@@ -50,6 +50,9 @@ fn blocks(transcript: &Transcript) -> Vec<Block> {
                 model: turn.model.clone(),
             };
             match part {
+                Part::Answer {
+                    question, answer, ..
+                } => out.push(block(kind, format!("> {question}\n\n{answer}"))),
                 Part::Text { text, .. } => out.push(block(kind, text.clone())),
                 Part::Thinking { text, .. } => out.push(block(kind, format!("💭 {text}"))),
                 Part::Notice { text, .. } => out.push(block(kind, format!("· {text}"))),
@@ -74,6 +77,10 @@ fn tool_call_text(call: &ToolCall) -> String {
         ToolStatus::Running => " …",
         ToolStatus::Succeeded => "",
     };
+    let status = call.exit_code.map_or_else(
+        || status.to_owned(),
+        |code| format!("{status} · exit {code}"),
+    );
     let mut text = format!("▶ {}: {}{}\n", call.name, call.target, status);
     for edit in &call.edits {
         text.push_str(&format!("\n{}\n```diff\n", edit.path));

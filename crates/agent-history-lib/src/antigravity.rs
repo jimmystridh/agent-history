@@ -679,6 +679,7 @@ fn tool_call(
         .or(metadata.created_at.as_ref())
         .and_then(|t| t.as_ms());
     let completed = metadata.completed_at.as_ref().and_then(|t| t.as_ms());
+    tool.started_ms = started;
     tool.duration_ms = started
         .zip(completed)
         .map(|(start, end)| end - start)

@@ -94,8 +94,17 @@ fn block_row(s: &App, i: usize, k: &'static Kit) -> El {
     let expanded = open.is_expanded(block);
     let found = s.current_find_match() == Some(block.key.as_str());
     let child_version = child_version(open, transcript, block);
+    let turn = &transcript.turns[block.turn];
+    let starts_turn = i == 0
+        || open.blocks[i - 1].turn != block.turn
+        || matches!(open.blocks[i - 1].kind, BlockKind::Notice(_));
     let version = (
-        block.revision,
+        (
+            block.revision,
+            starts_turn,
+            turn.timestamp_ms,
+            turn.model.as_deref(),
+        ),
         expanded,
         found,
         k.dark,
@@ -112,6 +121,51 @@ fn block_row(s: &App, i: usize, k: &'static Kit) -> El {
             cwd: open.meta.path.as_deref(),
         };
         let content = ctx.block(block, expanded);
+        let content = if matches!(block.kind, BlockKind::User | BlockKind::Prose(_)) {
+            let message = crate::state::block_text(open, block);
+            content.on_secondary_press(move |_: &mut App, press, tx: &mut rune::Tx| {
+                let menu =
+                    rune::PopupMenu::new().item(rune::PopupItem::new("copy", "Copy message"));
+                let message = message.clone();
+                tx.popup_menu(menu, press, move |_: &mut App, picked, tx| {
+                    if picked == Some("copy") {
+                        tx.copy(message.clone());
+                    }
+                });
+            })
+        } else {
+            content
+        };
+        let content = if starts_turn && !matches!(block.kind, BlockKind::Notice(_)) {
+            let time = turn
+                .timestamp_ms
+                .and_then(chrono::DateTime::from_timestamp_millis)
+                .map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string());
+            let mut author = row().w_full().gap(8.).center_y();
+            if turn.role == agent_history_lib::Role::User {
+                author = author.justify_end();
+            } else {
+                author = author.child(
+                    text(
+                        turn.model
+                            .clone()
+                            .unwrap_or_else(|| open.meta.harness.label().to_string()),
+                    )
+                    .font(k.ty.small_medium)
+                    .color(k.c.text_muted)
+                    .truncate(),
+                );
+            }
+            col()
+                .w_full()
+                .gap(4.)
+                .child(
+                    author.children(time.map(|t| text(t).font(k.ty.small).color(k.c.text_faint))),
+                )
+                .child(content)
+        } else {
+            content
+        };
         let framed = if found {
             content
                 .padding(6.0)
@@ -223,14 +277,32 @@ impl Ctx<'_> {
     fn user(&self, block: &Block) -> El {
         let k = self.k;
         let turn = &self.transcript.turns[block.turn];
-        let body: Vec<&str> = turn
-            .parts
-            .iter()
-            .filter_map(|part| match part {
-                Part::Text { text, .. } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect();
+        let mut body = col().gap(8.).shrink();
+        for part in &turn.parts {
+            let value = match part {
+                Part::Answer {
+                    question, answer, ..
+                } => {
+                    body = body.child(
+                        text(question.clone())
+                            .font(k.ty.ui)
+                            .color(k.c.text_muted)
+                            .wrap_anywhere()
+                            .selectable(true),
+                    );
+                    answer
+                }
+                Part::Text { text, .. } => text,
+                _ => continue,
+            };
+            body = body.child(
+                text(value.clone())
+                    .font(k.ty.body)
+                    .color(k.c.text_base)
+                    .wrap_anywhere()
+                    .selectable(true),
+            );
+        }
         row().w_full().justify_end().pt(6.0).pb(18.0).child(
             col()
                 .max_w(COLUMN_WIDTH * 0.8)
@@ -240,13 +312,7 @@ impl Ctx<'_> {
                 .radius(k.radius.lg)
                 .fill(k.c.surface_raised_base)
                 .border(1.0, k.c.border_weak)
-                .child(
-                    text(body.join("\n\n"))
-                        .font(k.ty.body)
-                        .color(k.c.text_base)
-                        .wrap()
-                        .selectable(true),
-                ),
+                .child(body),
         )
     }
 
@@ -374,6 +440,18 @@ impl Ctx<'_> {
             Some(output) => clip_lines(output, OUTPUT_LINES),
         };
         let mut column = col().w_full().pl(22.0).pt(2.0).pb(8.0);
+        if let Some(code) = call.exit_code {
+            column = column.child(
+                text(format!("Exit code {code}"))
+                    .font(k.ty.small_medium)
+                    .color(if code == 0 {
+                        k.c.text_muted
+                    } else {
+                        k.c.warning.icon
+                    })
+                    .pb(4.),
+            );
+        }
         if call.kind == ToolKind::Command && !call.target.is_empty() {
             column = column.child(
                 text(format!("$ {}", call.target))

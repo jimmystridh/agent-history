@@ -67,7 +67,7 @@ One contiguous contribution by a single role (user or assistant) within a Transc
 _Avoid_: Message, entry
 
 **Part**:
-One typed piece of a Turn: text, thinking, a Tool call, or a Notice.
+One typed piece of a Turn. It can be text, a recorded question and answer, thinking, a Tool call, or a Notice.
 _Avoid_: Block, chunk, content item
 
 **Notice**:

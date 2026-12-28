@@ -25,9 +25,23 @@ pub fn render_html(title: &str, cwd: &str, transcript: &Transcript) -> String {
                 turn.model.clone().unwrap_or_else(|| "Agent".to_string()),
             ),
         };
+        let heading = match turn
+            .timestamp_ms
+            .and_then(chrono::DateTime::from_timestamp_millis)
+        {
+            Some(time) => format!("{heading} · {}", time.format("%Y-%m-%d %H:%M UTC")),
+            None => heading,
+        };
         let mut content = String::new();
         for part in &turn.parts {
             match part {
+                Part::Answer {
+                    question, answer, ..
+                } => content.push_str(&format!(
+                    "<blockquote>{}</blockquote><p>{}</p>",
+                    esc(question),
+                    esc(answer)
+                )),
                 Part::Text { text, .. } => content.push_str(&md_to_html(text)),
                 Part::Thinking { text, .. } => content.push_str(&format!(
                     "<details><summary>Thinking</summary>{}</details>",
@@ -54,6 +68,10 @@ fn tool_call_html(call: &ToolCall) -> String {
         ToolStatus::Running => " (running)",
         ToolStatus::Succeeded => "",
     };
+    let status = call.exit_code.map_or_else(
+        || status.to_owned(),
+        |code| format!("{status} · exit {code}"),
+    );
     let output = call.output.as_deref().unwrap_or("");
     let edits: String = call
         .edits

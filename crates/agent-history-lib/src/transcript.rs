@@ -34,10 +34,24 @@ pub struct Turn {
     reason = "Tool calls are most of an agent Transcript's Parts; boxing them would add an allocation to most Parts"
 )]
 pub enum Part {
-    Text { key: String, text: String },
-    Thinking { key: String, text: String },
+    Text {
+        key: String,
+        text: String,
+    },
+    Answer {
+        key: String,
+        question: String,
+        answer: String,
+    },
+    Thinking {
+        key: String,
+        text: String,
+    },
     ToolCall(ToolCall),
-    Notice { key: String, text: String },
+    Notice {
+        key: String,
+        text: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -72,6 +86,8 @@ pub struct ToolCall {
     pub output: Option<String>,
     pub status: ToolStatus,
     pub duration_ms: Option<i64>,
+    pub started_ms: Option<i64>,
+    pub exit_code: Option<i64>,
     pub child: Option<ChildRef>,
 }
 
@@ -107,7 +123,10 @@ pub struct TokenUsage {
 impl Part {
     pub fn key(&self) -> &str {
         match self {
-            Self::Text { key, .. } | Self::Thinking { key, .. } | Self::Notice { key, .. } => key,
+            Self::Text { key, .. }
+            | Self::Answer { key, .. }
+            | Self::Thinking { key, .. }
+            | Self::Notice { key, .. } => key,
             Self::ToolCall(call) => &call.key,
         }
     }
@@ -136,6 +155,8 @@ impl ToolCall {
             output: None,
             status: ToolStatus::Running,
             duration_ms: None,
+            started_ms: None,
+            exit_code: None,
             child: None,
         }
     }
@@ -148,6 +169,16 @@ impl ToolCall {
     pub fn with_target(mut self, target: impl Into<String>) -> Self {
         self.target = target.into();
         self
+    }
+
+    pub fn completed_at(&mut self, end: Option<i64>) {
+        if let Some(end) = end {
+            if let Some(ms) = self.duration_ms.filter(|m| *m >= 0) {
+                self.started_ms = end.checked_sub(ms);
+            } else if let Some(start) = self.started_ms {
+                self.duration_ms = end.checked_sub(start).filter(|m| *m >= 0);
+            }
+        }
     }
 
     pub fn finish(&mut self, output: Option<String>, failed: bool) {
@@ -262,6 +293,9 @@ impl Transcript {
             .flat_map(|turn| turn.parts.iter())
             .flat_map(|part| -> Box<dyn Iterator<Item = &str> + '_> {
                 match part {
+                    Part::Answer {
+                        question, answer, ..
+                    } => Box::new([question.as_str(), answer.as_str()].into_iter()),
                     Part::Text { text, .. }
                     | Part::Thinking { text, .. }
                     | Part::Notice { text, .. } => Box::new(std::iter::once(text.as_str())),
@@ -290,6 +324,7 @@ impl Transcript {
 
 fn non_empty_text(part: &Part) -> Option<&str> {
     match part {
+        Part::Answer { answer, .. } if !answer.trim().is_empty() => Some(answer),
         Part::Text { text, .. } if !text.trim().is_empty() => Some(text.as_str()),
         _ => None,
     }
@@ -311,7 +346,15 @@ impl TranscriptBuilder {
         Self::default()
     }
 
-    pub fn push(&mut self, turn_key: &str, role: Role, meta: TurnMeta, part: Part) {
+    pub fn push(&mut self, turn_key: &str, role: Role, meta: TurnMeta, mut part: Part) {
+        if let Part::ToolCall(call) = &mut part {
+            if call.started_ms.is_none() {
+                call.started_ms = meta.timestamp_ms;
+                if call.status != ToolStatus::Running && call.duration_ms.is_some() {
+                    call.completed_at(meta.timestamp_ms);
+                }
+            }
+        }
         match self.transcript.turns.last_mut() {
             Some(turn) if turn.role == role => {
                 if turn.model.is_none() {

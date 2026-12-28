@@ -559,6 +559,9 @@ fn entries_from_transcript(transcript: &Transcript) -> Vec<Entry> {
     for turn in &transcript.turns {
         for part in &turn.parts {
             let content = match part {
+                Part::Answer {
+                    question, answer, ..
+                } => format!("{question}\n{answer}"),
                 Part::Text { text, .. } | Part::Notice { text, .. } => text.clone(),
                 Part::Thinking { .. } => continue,
                 Part::ToolCall(call) => {

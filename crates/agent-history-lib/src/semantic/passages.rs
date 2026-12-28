@@ -45,10 +45,17 @@ fn exchanges(transcript: &Transcript) -> Vec<String> {
             in_reply = false;
         }
         for part in &turn.parts {
-            let Part::Text { text, .. } = part else {
-                continue;
+            let answer_text;
+            let text = match part {
+                Part::Text { text, .. } => text.trim(),
+                Part::Answer {
+                    question, answer, ..
+                } => {
+                    answer_text = format!("{question}\n{answer}");
+                    answer_text.trim()
+                }
+                _ => continue,
             };
-            let text = text.trim();
             if text.is_empty() {
                 continue;
             }
